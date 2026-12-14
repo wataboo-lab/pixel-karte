@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pixelカルテ</title>
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+<header><strong><i>✦</i> Pixelカルテ</strong><span id="user"></span><a href="/cdn-cgi/access/logout" id="logout">ログアウト</a></header>
+<p role="alert" id="error"></p>
+<main>
+  <aside>
+    <div class="row"><h1>顧客一覧</h1><button id="new" class="primary">＋ 顧客登録</button></div>
+    <form id="search" autocomplete="off">
+      <input name="q" aria-label="顧客検索" placeholder="名前・かな・電話・メール・番号" maxlength="100">
+      <button>検索</button>
+    </form>
+    <nav id="list"></nav>
+  </aside>
+  <section id="detail"><p>一覧から顧客を選択してください。</p></section>
+</main>
+<dialog>
+  <form id="editor" autocomplete="off">
+    <h2></h2><div id="fields"></div><p role="alert"></p>
+    <div class="row"><button type="button" id="cancel">キャンセル</button><button class="primary">保存する</button></div>
+  </form>
+</dialog>
+</html>

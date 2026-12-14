@@ -1,0 +1,29 @@
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f3;color:#233f3c;font:16px/1.6 system-ui,sans-serif}
+header,.row,#search{display:flex;align-items:center;gap:10px}
+header{padding:16px 5%;background:#173f3c;color:white;flex-wrap:wrap;font-size:14px}
+strong{margin-right:auto;font-size:20px}i{color:#ffcf85;font-style:normal}
+a{color:inherit}main{display:grid;grid-template-columns:minmax(340px,35%) 1fr;gap:24px;width:min(1150px,94%);margin:28px auto;align-items:start}
+aside,section,dialog{background:white;border:1px solid #dae3df;border-radius:16px;padding:22px;min-width:0;color:inherit}
+h1,h2,h3,p{margin:0}h1,h2{font-size:21px}h3{font-size:17px}
+.row{justify-content:space-between;flex-wrap:wrap}
+.row>*:first-child{margin-right:auto}
+button,input,textarea{font:inherit;color:inherit;border:1px solid #cbd8d4;background:white;border-radius:8px;padding:9px 12px}
+button{cursor:pointer;font-size:14px;white-space:nowrap}
+button:hover,button[aria-current=true]{background:#e3f1ea}
+.primary{background:#12685e;color:white;border-color:transparent}
+.primary:hover{background:#0b5149}
+.danger,[role=alert]{color:#b53530}
+[role=alert]:not(:empty){padding:12px;background:#fff3ee}
+#error:not(:empty){text-align:center;position:sticky;top:0}
+input,textarea{width:100%;min-width:0}
+#search{margin:18px 0}#search input{font-size:14px}
+nav>button{display:block;text-align:left;width:100%;font-size:16px;border:0;border-bottom:1px solid #edf1ee;padding:13px;white-space:normal}
+small,dt,section>p{color:#56726e;font-size:14px}
+small{display:block}dl{display:grid;grid-template-columns:5em 1fr;gap:10px;margin:22px 0 32px}
+dd,p,h2,h3,nav,small{overflow-wrap:anywhere;white-space:pre-wrap;margin:0}
+article{border-top:1px solid #dae3df;margin-top:18px;padding:16px 0}
+article p,section>p,nav .row{margin-top:12px}
+dialog{width:min(480px,96%)}dialog::backdrop{background:#102c2b80}
+label{display:block;margin:12px 0;font-size:14px}label input,label textarea{display:block;margin-top:4px;font-size:16px}
+@media(max-width:760px){main{display:block;margin:12px auto}aside,section{padding:16px;margin-bottom:12px}nav{max-height:34vh;overflow:auto}header{gap:6px;font-size:12px}strong{font-size:17px}}

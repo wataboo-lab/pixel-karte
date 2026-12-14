@@ -1,43 +1,20 @@
-# 秘密情報・実環境設定（絶対にコミットしない）
-.env
-.env.*
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
 !.env.example
-.dev.vars
-.dev.vars.*
-!.dev.vars.example
-wrangler.toml
-wrangler.json
-wrangler.jsonc
-!wrangler.example.toml
-*.pem
-*.key
-credentials*.json
-service-account*.json
-
-# データ・バックアップ・ログ
-*.db
-*.sqlite
-*.sqlite3
-*.sql
+wrangler.*.toml
+*.log
+*.sqlite*
+*.db*
+*.sql*
+!migrations/*.sql
+!tests/staff.sql
 backups/
 exports/
-logs/
-*.log
-
-# 顧客情報・画像（実データ）
-customer-data/
-karte-images/
-uploads/
-
-# ビルド・依存
-node_modules/
-dist/
-build/
-.wrangler/
-coverage/
-
-# OS・エディタ
+private/
+*.csv
+*.zip
+*.pem
+*.key
 .DS_Store
-.idea/
-.vscode/*
-!.vscode/extensions.json
