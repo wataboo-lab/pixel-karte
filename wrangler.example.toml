@@ -1,0 +1,17 @@
+# Cloudflare設定例（ダミー値のみ）
+# 実際の設定ファイル（wrangler.toml）は各自の環境で作り、コミットしない
+
+name = "pixel-karte-example"
+main = "src/index.ts"
+compatibility_date = "2026-12-14"
+
+# D1（カルテ本文）
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "pixel-karte-example"
+# database_id = "00000000-0000-0000-0000-000000000000"
+
+# R2（画像を使う場合のみ。非公開）
+# [[r2_buckets]]
+# binding = "IMAGES"
+# bucket_name = "pixel-karte-images-example"
