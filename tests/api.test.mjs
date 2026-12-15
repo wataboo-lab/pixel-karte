@@ -6,9 +6,9 @@ import { SignJWT, generateKeyPair, exportJWK } from "jose";
 import worker from "../src/index.ts";
 
 // D1の使用部分だけをメモリ上のSQLiteに接続する。外部通信・永続化なし。
-function fixture(latest=true) {
+function fixture(latest=true,IMAGES) {
   const db = new DatabaseSync(":memory:");
-  for (const path of ["migrations/0001_initial.sql","migrations/0002_stage1.sql", ...(latest ? ["migrations/0003_fields.sql"] : []),"tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
+  for (const path of ["migrations/0001_initial.sql","migrations/0002_stage1.sql", ...(latest ? ["migrations/0003_fields.sql","migrations/0004_images.sql"] : []),"tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
   const DB = {
     prepare(sql) {
       const statement = db.prepare(sql);
@@ -32,7 +32,7 @@ function fixture(latest=true) {
       method, headers:{Origin:origin,"Content-Type":"application/json",
         "Cf-Access-Authenticated-User-Email":"owner@example.test"},body:JSON.stringify(data)
     });
-    const res = await worker.fetch(req,{DB,DEV_USER_EMAIL:user && user+"@example.test"});
+    const res = await worker.fetch(req,{DB,IMAGES,DEV_USER_EMAIL:user && user+"@example.test"});
     assert.equal(res.headers.get("cache-control"),"private, no-store");
     const result = await res.json();
     assert.equal(res.status,status,JSON.stringify(result));
@@ -320,4 +320,158 @@ test("候補は店舗共有、来店は独立保存、未入力と0円・旧形�
   const saved=await r("staff",path+"/"+v.id,"PUT",{visited_at,course:v.course,version:1});
   for (const key of ["courses","course_price","retail_items","retail_price"]) assert.deepEqual(saved[key],fields[key]);
   assert.equal(db.prepare("SELECT count(*) n FROM audit_events WHERE target_type='visit_options' AND action='delete' AND result='ok' AND target_id=?").get(option.id).n,1);
+});
+
+// 1pxの単色JPEGと透明PNG。外部画像やR2を使わない。
+const jpeg=Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AB//Z","base64");
+const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNgYGBgAAAABQABeqhXUAAAAABJRU5ErkJggg==","base64");
+async function imageFixture() {
+  const files=new Map();
+  const IMAGES={
+    put(key,data){ files.set(key,data.slice()); return {key}; },
+    get(key){ return files.has(key)?{body:files.get(key)}:null; },
+    delete(keys){ for(const key of keys) files.delete(key); }
+  };
+  const {db,DB,request:r}=fixture(true,IMAGES);
+  await r("staff","/customers","POST",{name:"架空"},201);
+  await r("staff","/customers/1/visits","POST",{visited_at:"2026-01-01T00:00:00Z"},201);
+  async function image(path,status,body,user="staff",type=body===png?"image/png":"image/jpeg"){
+    const res=await worker.fetch(new Request("http://localhost/api/v1/images"+path,{
+      method:body?"POST":"GET",body,headers:{Origin:"http://localhost","Content-Type":type}
+    }),{DB,IMAGES,DEV_USER_EMAIL:user && user+"@example.test"});
+    assert.equal(res.headers.get("cache-control"),"private, no-store");
+    assert.equal(res.status,status);
+    return status===200 && path.startsWith("/")?Buffer.from(await res.arrayBuffer()):res.json();
+  }
+  return {files,IMAGES,db,r,image};
+}
+const photo="?kind=photo&visit=1", layer="?kind=annotation&visit=1&photo=1", memo="?kind=memo&visit=1";
+test("画像は有効な職員限定、形式・EXIF・寸法・実バイトと店舗容量を検査",async()=>{
+  const {image,db,files,r}=await imageFixture();
+  await image(photo,415,png,"staff","image/jpeg");
+  await image(photo,415,jpeg.subarray(0,30));
+  await image(photo,415,Buffer.concat([jpeg.subarray(0,2),Buffer.from([255,225,0,2]),jpeg.subarray(2)]));
+  const large=Buffer.from(jpeg);
+  large.writeUInt16BE(1921,large.indexOf(Buffer.from([255,192]))+5);
+  await image(photo,415,large);
+  await image(memo,415,Buffer.alloc(45),"staff","image/png");
+  await image(photo,413,Buffer.alloc(5000001));
+  assert.equal(files.size,0);
+  await image(photo,201,jpeg);
+  await image("/1",401,undefined,"");
+  await image("/1",403,undefined,"inactive");
+  assert.deepEqual(await image("/1",200),jpeg);
+  assert.equal((await r("staff","/images")).bytes,jpeg.length);
+  db.exec("UPDATE images SET bytes=9000000000");
+  await image(photo,413,jpeg);
+  files.clear();
+  await image("/1",404);
+});
+test("5枚・10枚・メモ1枚、共有下地の削除、写真差し替えと注釈の消去",async()=>{
+  const {image,r,files}=await imageFixture();
+  for(let i=0;i<5;i++) await image(photo,201,jpeg);
+  await image(photo,422,jpeg);
+  await image(layer,201,png);
+  await image(layer,422,png);
+  await image(memo,201,png);
+  await image(memo,422,png);
+  for(let i=0;i<10;i++) await image("?kind=template",201,jpeg);
+  await image("?kind=template",422,jpeg);
+  await r("staff","/images/8","DELETE");
+  assert.deepEqual(await image("/7",200),png);
+  await r("staff","/images/1","DELETE",undefined,403);
+  await image(photo+"&replace=1",403,jpeg);
+  const next=await image(photo+"&replace=1",201,jpeg,"owner");
+  await image("/1",404);
+  await image("/6",404);
+  assert.equal(files.size,15);
+  await r("owner","/images/"+next.id,"DELETE");
+  assert.equal(files.size,14);
+});
+for (const path of ["/customers/1","/customers/1/visits/1"]) test(path+" の削除受付で画像を隠しR2失敗時に再試行",async()=>{
+  const {image,r,files,IMAGES}=await imageFixture();
+  await image(photo,201,jpeg);
+  await image(layer,201,png);
+  await image(memo,201,png);
+  const check=await r("owner",path+"/delete-preview","POST",await r("owner",path));
+  const job=await r("owner",path,"DELETE",check,202);
+  await image("/1",404);
+  const finish="/deletions/"+job.id+"/finish";
+  const del=IMAGES.delete;
+  IMAGES.delete=()=>{throw Error()};
+  await r("owner",finish,"POST",{},503);
+  assert.equal((await r("owner","/deletions")).length,1);
+  IMAGES.delete=del;
+  await r("owner",finish,"POST",{});
+  assert.equal(files.size,0);
+  assert.equal((await r("owner","/images")).count,0);
+});
+test("D1確定失敗の回収と、取り外し失敗の再試行",async()=>{
+  const {image,r,files,IMAGES,db}=await imageFixture();
+  db.exec("CREATE TRIGGER fault BEFORE UPDATE ON images WHEN NEW.state='active' BEGIN SELECT RAISE(ABORT,'fault'); END");
+  await image(photo,500,jpeg);
+  assert.equal(files.size,0);
+  db.exec("DROP TRIGGER fault");
+  const {id}=await image(photo,201,jpeg);
+  const del=IMAGES.delete;
+  IMAGES.delete=()=>{throw Error()};
+  await r("owner","/images/"+id,"DELETE",undefined,503);
+  assert.equal((await r("owner","/images/cleanup")).remaining,1);
+  IMAGES.delete=del;
+  await r("owner","/images/cleanup","POST",{});
+  assert.equal(files.size,0);
+});
+test("保存中に来店削除を受け付けても、未確定の実体が消えるまでジョブを完了しない",async()=>{
+  const {image,r,files,IMAGES}=await imageFixture();
+  const path="/customers/1/visits/1";
+  const check=await r("owner",path+"/delete-preview","POST",await r("owner",path));
+  const put=IMAGES.put;
+  let finish;
+  IMAGES.put=async(key,data)=>{
+    const result=put(key,data);
+    const job=await r("owner",path,"DELETE",check,202);
+    finish="/deletions/"+job.id+"/finish";
+    await r("owner",finish,"POST",{},503);
+    return result;
+  };
+  await image(photo,409,jpeg);
+  assert.ok(finish);
+  assert.equal(files.size,0);
+  await r("owner",finish,"POST",{});
+});
+test("保存中断の予約は期限後に回収し、スタッフの再試行は拒否",async()=>{
+  const {db,r,files}=await imageFixture();
+  db.exec("INSERT INTO images(object_key,kind,visit_id,bytes,width,height) VALUES('dummy','photo',1,100,1,1)");
+  files.set("dummy",jpeg);
+  await r("owner","/images/cleanup","POST",{});
+  assert.equal(files.size,1);
+  db.exec("UPDATE images SET started=0");
+  await r("staff","/images/cleanup","POST",{},403);
+  assert.equal((await r("owner","/images/cleanup")).remaining,1);
+  await r("owner","/images/cleanup","POST",{});
+  assert.equal(files.size,0);
+});
+test("R2書込みの応答失敗でも旧画像を残し、新しいキーだけを回収する",async()=>{
+  const {image,IMAGES,files}=await imageFixture();
+  await image(photo,201,jpeg);
+  const put=IMAGES.put;
+  IMAGES.put=(key,data)=>{put(key,data);throw Error("interrupted");};
+  await image(photo+"&replace=1",500,jpeg,"owner");
+  assert.equal(files.size,1);
+  assert.deepEqual(await image("/1",200),jpeg);
+});
+test("並行保存で最後の写真枠を取り合っても5枚までで実体と台帳が一致",async()=>{
+  const {image,IMAGES,files,r}=await imageFixture();
+  for(let i=0;i<4;i++) await image(photo,201,jpeg);
+  const put=IMAGES.put;
+  IMAGES.put=async(key,data)=>{
+    IMAGES.put=put;
+    await image(photo,201,jpeg);
+    return put(key,data);
+  };
+  await image(photo,409,jpeg);
+  assert.equal(files.size,5);
+  const visit=await r("staff","/customers/1/visits/1");
+  assert.equal(visit.images.length,5);
+  assert.ok(visit.images.every(i=>!("object_key" in i)));
 });

@@ -18,3 +18,8 @@ binding = "DB"
 database_name = "pixel-karte"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
+
+# 画像を有効にする店舗だけ、非公開バケットを用意して以下を有効化する。
+# [[r2_buckets]]
+# binding = "IMAGES"
+# bucket_name = "pixel-karte-images"

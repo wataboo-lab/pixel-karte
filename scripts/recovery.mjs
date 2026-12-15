@@ -27,14 +27,18 @@ function open(key,kind,data) {
 function hasOptions(db) {
   return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_options'").get();
 }
+function hasImages(db) {
+  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='images'").get();
+}
 function ledger(db) {
   const stores=db.prepare("SELECT id FROM store_identity").all();
   check(stores.length===1);
   const deleted=db.prepare(`SELECT customer_id,coalesce(visit_id,0) visit_id FROM deletion_jobs
     UNION SELECT customer_id,visit_id FROM restored_deletions`).all();
-  const seq=db.prepare("SELECT name,seq FROM sqlite_sequence WHERE name IN ('customers','visits','staff','deletion_jobs','visit_options')").all();
+  const seq=db.prepare("SELECT name,seq FROM sqlite_sequence WHERE name IN ('customers','visits','staff','deletion_jobs','visit_options','images')").all();
   const options=hasOptions(db) ? db.prepare("SELECT id FROM visit_options").all().map(row=>row.id) : undefined;
-  return {store:stores[0].id,deleted,seq,options};
+  const images=hasImages(db) ? db.prepare("SELECT object_key FROM visible_images").all().map(row=>row.object_key) : undefined;
+  return {store:stores[0].id,deleted,seq,options,images};
 }
 function verify(db) {
   check(db.prepare("PRAGMA integrity_check").get().integrity_check==="ok");
@@ -45,6 +49,13 @@ function verify(db) {
     db.prepare("SELECT courses,course_price,retail_items,retail_price FROM visits LIMIT 0").all();
     tables.push("visit_options");
   }
+  if (hasImages(db)) {
+    db.prepare("SELECT object_key,kind,visit_id,photo_id,bytes,width,height,state FROM images LIMIT 0").all();
+    check(!db.prepare(`SELECT 1 FROM visible_images a WHERE a.kind='annotation' AND NOT EXISTS
+      (SELECT 1 FROM visible_images p WHERE p.id=a.photo_id AND p.kind='photo' AND p.visit_id=a.visit_id
+        AND p.width=a.width AND p.height=a.height)`).get());
+    tables.push("images");
+  }
   return tables.map(t=>db.prepare("SELECT count(*) n FROM "+t).get().n);
 }
 function replay(db,current) {
@@ -53,6 +64,13 @@ function replay(db,current) {
   const keys=new Set(current.deleted.map(x=>x.customer_id+"/"+x.visit_id));
   check(old.deleted.every(x=>keys.has(x.customer_id+"/"+x.visit_id)));
   db.exec("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; BEGIN; DELETE FROM deletion_checks; UPDATE staff SET active=0;");
+  if (old.images) {
+    check(Array.isArray(current.images));
+    const retained=new Set(current.images);
+    const remove=db.prepare("DELETE FROM images WHERE object_key=?");
+    for (const key of old.images) if (!retained.has(key)) remove.run(key);
+    db.exec("DELETE FROM images WHERE id NOT IN (SELECT id FROM visible_images)");
+  }
   if (old.options) {
     check(Array.isArray(current.options));
     const retained=new Set(current.options);
@@ -61,6 +79,8 @@ function replay(db,current) {
   }
   for (const {customer_id:c,visit_id:v} of current.deleted) {
     db.prepare("INSERT OR IGNORE INTO restored_deletions VALUES(?,?)").run(c,v);
+    if (old.images) db.prepare(`DELETE FROM images WHERE visit_id IN
+      (SELECT id FROM visits WHERE customer_id=? AND (?=0 OR id=?))`).run(c,v,v);
     if (v) {
       db.prepare("DELETE FROM visits WHERE id=? AND customer_id=?").run(v,c);
       check(!db.prepare("SELECT 1 FROM visits WHERE id=?").get(v));

@@ -1,3 +1,4 @@
+import { imageApi, withImages } from "./images.ts";
 import { deletion, finish } from "./deletion.ts";
 import { identity, type Env, type Identity } from "./auth.ts";
 
@@ -95,14 +96,15 @@ async function body(req: Request): Promise<Body> {
   return data;
 }
 
-async function api(req: Request, db: D1Database, user: Staff, auth: Identity) {
+async function api(req: Request, db: D1Database, user: Staff, auth: Identity, bucket?: R2Bucket) {
   const url = new URL(req.url);
   const path = url.pathname.slice("/api/v1".length);
   const method = req.method;
   if (method !== "GET" && req.headers.get("Origin") !== url.origin) fail(403, "送信元を確認できません。");
-  if (method === "GET" && path === "/me") return json(user);
+  if (method === "GET" && path === "/me") return json({...user,images:!!bucket});
 
   const sql = (s: string, ...args: unknown[]) => db.prepare(s).bind(...args);
+  if (path==="/images" || path.startsWith("/images/")) return imageApi(req,db,sql,bucket,user,path);
   const option = /^\/visit-options(?:\/([1-9]\d*))?$/.exec(path);
   if (option) {
     const id = option[1] ? positive(Number(option[1])) : null;
@@ -131,7 +133,7 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity) {
     if (user.role !== "owner") fail(403,"オーナー専用です。");
     if (job && method === "POST") {
       await body(req);
-      return finish(db,sql,user.id,positive(Number(job[1])));
+      return finish(db,sql,user.id,positive(Number(job[1])),bucket);
     }
     if (path === "/deletions" && method === "GET")
       return json((await sql("SELECT id,customer_id,visit_id,affected FROM deletion_jobs WHERE completed_at IS NULL ORDER BY id LIMIT 50").all()).results);
@@ -193,7 +195,7 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity) {
     const row = await sql(`SELECT * FROM visible_${table} WHERE ${scope}`,...ids).first();
     if (!row) fail(404,"対象が見つかりません。");
     await audit("read","ok");
-    return json(child ? readVisit(row) : row);
+    return json(child ? readVisit(bucket ? (await withImages(sql,[row]))[0] : row) : row);
   }
   if (method === "GET" || search) {
     const page = positive(Number(url.searchParams.get("page") ?? 1));
@@ -214,7 +216,8 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity) {
         ORDER BY id DESC LIMIT 21 OFFSET ?`,q,q,prefix,prefix,q,q,q,q,q,offset);
     const { results } = await query.all();
     await audit(search ? "search" : "list","ok");
-    return json({ items: child ? results.slice(0,20).map(readVisit) : results.slice(0,20), more: results.length>20 });
+    const rows=results.slice(0,20);
+    return json({ items: child ? (bucket ? await withImages(sql,rows) : rows).map(readVisit) : rows, more: results.length>20 });
   }
 
   const create = method === "POST" && !id;
@@ -251,11 +254,11 @@ async function handle(req: Request, env: Env) {
   }
   const path = new URL(req.url).pathname;
   if (path.startsWith("/api/v1/")) {
-    try { return await api(req,env.DB,user,auth); }
+    try { return await api(req,env.DB,user,auth,env.IMAGES); }
     catch (e) {
       const status = e instanceof Response ? e.status : 500;
       if (status !== 409) {
-        const area = path === "/api/v1/staff" ? "staff" : path.startsWith("/api/v1/deletions") ? "deletion_jobs"
+        const area = path.startsWith("/api/v1/images") ? "images" : path === "/api/v1/staff" ? "staff" : path.startsWith("/api/v1/deletions") ? "deletion_jobs"
           : path.startsWith("/api/v1/visit-options") ? "visit_options" : path.includes("/visits") ? "visits" : "customers";
         const op = ["GET","POST","PUT","DELETE"].includes(req.method) ? req.method : "other";
         const target = /^\/api\/v1\/customers\/([1-9]\d*)(?:\/visits(?:\/([1-9]\d*))?)?(?:\/delete-preview)?$/.exec(path);

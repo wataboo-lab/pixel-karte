@@ -44,7 +44,7 @@ test("暗号化・隔離復元、後発の親子削除、失効と採番、別�
   db.close();
 });
 
-test("0003の顧客項目・来店・共有候補を隔離復元し、後発の候補削除を反映する",t=>{
+test("0004の画像メタデータ・顧客項目・来店・共有候補を隔離復元し、後発の削除を反映する",t=>{
   const dir=mkdtempSync(join(tmpdir(),"pixel-fields-"));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path=name=>join(dir,name);
@@ -54,22 +54,28 @@ test("0003の顧客項目・来店・共有候補を隔離復元し、後発の�
     assert.equal(result.status,0,result.stderr);
     return JSON.parse(result.stdout);
   }
-  const base=["0001_initial","0002_stage1","0003_fields"].map(name=>readFileSync("migrations/"+name+".sql","utf8")).join("\n")+`
+  const base=["0001_initial","0002_stage1","0003_fields","0004_images"].map(name=>readFileSync("migrations/"+name+".sql","utf8")).join("\n")+`
     UPDATE store_identity SET id='dummy';
     INSERT INTO customers(name,kana,email,phone,address,memo,gender,birth_date,postal_code,legacy_code,allergy,allergy_note)
       VALUES('架空','','','','','','女性','2000-01-01','000-0000','001','has','架空成分');
     INSERT INTO visits(customer_id,visited_at,course,memo,courses,retail_items,course_price)
       VALUES(1,'2026','架空','','["架空"]','["商品"]',0);
-    INSERT INTO visit_options(kind,label) VALUES('course','架空'),('retail','商品');`;
+    INSERT INTO visit_options(kind,label) VALUES('course','架空'),('retail','商品');
+    INSERT INTO images(object_key,kind,visit_id,bytes,width,height,state) VALUES
+      ('dummy-photo','photo',1,123,100,50,'active'),('dummy-template','template',NULL,42,10,10,'active');
+    INSERT INTO images(object_key,kind,visit_id,photo_id,bytes,width,height,state)
+      VALUES('dummy-layer','annotation',1,1,65,100,50,'active');`;
   writeFileSync(path("old"),base);
-  writeFileSync(path("new"),base+"DELETE FROM visit_options WHERE id=1;");
+  writeFileSync(path("new"),base+"DELETE FROM visit_options WHERE id=1; DELETE FROM images WHERE id=2;");
   run("backup",path("old"),path("old.log"),path("old.enc"));
   const latest=run("backup",path("new"),path("new.log"),path("new.enc"));
-  assert.deepEqual(run("restore",path("old.enc"),path("new.log"),path("out"),latest.journal).counts,[1,1,0,0,1]);
+  assert.deepEqual(run("restore",path("old.enc"),path("new.log"),path("out"),latest.journal).counts,[1,1,0,0,1,2]);
   const db=new DatabaseSync(path("out"));
   assert.deepEqual(Object.values(db.prepare("SELECT legacy_code,allergy,allergy_note,gender,birth_date,postal_code FROM customers").get()),
     ["001","has","架空成分","女性","2000-01-01","000-0000"]);
   assert.deepEqual(Object.values(db.prepare("SELECT courses,retail_items,course_price,retail_price FROM visits").get()),['["架空"]','["商品"]',0,null]);
+  assert.deepEqual(db.prepare("SELECT object_key,bytes,photo_id FROM images ORDER BY id").all().map(Object.values),
+    [["dummy-photo",123,null],["dummy-layer",65,1]]);
   assert.equal(db.prepare("SELECT label FROM visit_options").get().label,"商品");
   db.close();
 });

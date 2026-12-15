@@ -6,7 +6,7 @@
     "dev": "wrangler dev --local --ip 127.0.0.1 --port 8787",
     "migrate": "wrangler d1 migrations apply DB --local",
     "seed": "wrangler d1 execute DB --local --file tests/staff.sql",
-    "check": "tsc --noEmit && node --check public/app.js",
+    "check": "tsc --noEmit && node --check public/app.js && node --check public/images.js",
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {

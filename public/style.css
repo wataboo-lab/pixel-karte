@@ -217,3 +217,33 @@ details { border-bottom: 1px solid var(--line) }
 @media (max-width: 390px) {
   #editor button { padding-inline: .55em }
 }
+
+/* 来店画像と手書き */
+.storage { margin-block: 10px; padding: 8px 12px; background: var(--sidebar); border-radius: 6px }
+.storage small, .gallery small, .media small { font-size: 14px }
+.storage button, .gallery button, .media button { font-size: 15px; padding: 6px 12px; border: 1px solid var(--line) }
+.gallery, .image-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.gallery { grid-column: 1 / -1; min-width: 0; padding-block: 10px; row-gap: 12px }
+.image-actions { width: 100% }
+.gallery .thumb { padding: 0; font-size: 13px; overflow: hidden; line-height: 2 }
+.preview { display: grid; background: #efefef; place-items: center; min-height: 72px }
+.preview > img { grid-area: 1 / 1; width: 100%; max-height: 60dvh; object-fit: contain; min-width: 0 }
+.thumb .preview, .thumb img { width: clamp(80px, 10vw, 130px); height: clamp(72px, 8vw, 104px) }
+.thumb img { object-fit: cover }
+.media { width: min(860px,96%); border-radius: 10px; max-height: 96dvh }
+.media .row { gap: 6px; margin-block: 10px }
+.media h2 { font-size: 20px }
+.media input[type=color] { width: 52px; padding: 4px }
+.media input[type=range] { flex: 1; accent-color: var(--ink); padding: 0 }
+.pad { display: grid; place-items: center; background: #eee; border: 1px solid var(--line) }
+.pad img, .pad canvas { grid-area: 1/1; max-width: 100%; max-height: 58dvh; min-width: 0; width: auto; height: auto }
+.pad canvas { touch-action: none; cursor: crosshair }
+@media (max-width: 480px) {
+  .media { padding: 8px }
+  .media button, .gallery button { font-size: 14px; padding: 5px 8px }
+  .image-actions { gap: 6px }
+  .image-actions small { margin-right: auto }
+}
+#detail[inert], .media[inert] { opacity: .65; cursor: progress }
+.pad, .preview { grid-template-columns: minmax(0,1fr) }
+.media p { margin-block: 10px }

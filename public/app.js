@@ -12,13 +12,16 @@ function row(...children) {
   box.append(...children);
   return box;
 }
+function errorBox() {
+  if (media?.modal.open) return media.error;
+  return $(dialog.open ? "dialog p" : "#error");
+}
 function run(fn) {
   return async event => {
     event?.preventDefault();
-    const error = $(dialog.open ? "dialog p" : "#error");
-    error.textContent = "";
+    errorBox().textContent = "";
     try { await fn(); }
-    catch (e) { if (!locked) $(dialog.open ? "dialog p" : "#error").textContent = e.message; }
+    catch (e) { if (!locked) errorBox().textContent = e.message; }
   };
 }
 function button(label, fn, cls) {
@@ -26,6 +29,7 @@ function button(label, fn, cls) {
   b.onclick = run(fn);
   return b;
 }
+let media;
 let locked = false, actor, timer;
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("karte-lock") : null;
 function lock(notify = false) {
@@ -37,6 +41,7 @@ function lock(notify = false) {
   owner = false;
   selected = actor = null;
   query = "";
+  media?.close();
   dialog.close();
   editor.onsubmit = null;
   editor.reset();
@@ -69,8 +74,9 @@ async function api(path, method = "GET", data) {
   if (locked) throw Error();
   let response, result;
   try {
+    const binary = typeof Blob !== "undefined" && data instanceof Blob;
     response = await fetch("/api/v1" + path, {
-      method, redirect:"error", cache:"no-store", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
+      method, redirect:"error", cache:"no-store", headers:{"Content-Type":binary ? data.type : "application/json"}, body:binary ? data : JSON.stringify(data)
     });
     result = await response.json();
   } catch {
@@ -103,6 +109,14 @@ async function pending() {
   const jobs = await api("/deletions");
   const box = $("#pending");
   box.replaceChildren();
+  if (media) {
+    const {remaining}=await api("/images/cleanup");
+    if (remaining) box.append(button("画像消去未完了 "+remaining+"件を再試行",async()=>{
+      await api("/images/cleanup","POST");
+      await pending();
+      if (selected) await show(selected);
+    }));
+  }
   for (const job of jobs) {
     box.append(button("消去未完了 No. "+job.customer_id+(job.visit_id ? " 来店 "+job.visit_id : " 顧客")+
       "（来店 "+job.affected+"件）を再試行",async()=>{
@@ -153,7 +167,7 @@ async function list(n = 1) {
 async function show(id, n = 1) {
   const current = ++generation;
   const path = "/customers/" + id;
-  const [c, history] = await Promise.all([api(path),api(path+"/visits?page="+n)]);
+  const [c, history, usage] = await Promise.all([api(path),api(path+"/visits?page="+n),media && api("/images")]);
   if (generation !== current) return;
   if (n > 1 && !history.items.length) return show(id,n-1);
   selected = id;
@@ -178,6 +192,11 @@ async function show(id, n = 1) {
   const dl = el("dl");
   for (const [key,label] of customerFields.slice(1)) if (!key.startsWith("allergy")) dl.append(el("dt",label),el("dd",c[key] || "—"));
   detail.append(dl,row(el("h2","来店履歴"),button("＋ 来店登録",()=>edit({},id),"primary")));
+  const refresh=async()=>{
+    if (selected===id) await show(id,n);
+    if (owner) await pending();
+  };
+  if (media) detail.append(media.storage(usage,refresh));
   if (!history.items.length) detail.append(el("p","来店記録はまだありません。"));
   else {
     const headings = el("div", "", "visit-headings");
@@ -192,6 +211,7 @@ async function show(id, n = 1) {
         lines.push(label+"　"+items.join(" / ")+(amount == null ? "" : "　"+amount.toLocaleString("ja-JP")+"円"));
     }
     entry.append(el("small",format(v.visited_at)),row(el("h3",lines.join("\n") || "—"),...actions(v,true)),el("p",v.memo));
+    if (media) entry.append(media.gallery(v,usage,refresh,lines));
     detail.append(entry);
   }
   if (n > 1 || history.more) detail.append(pager(n,history.more,p=>show(id,p)));
@@ -302,6 +322,7 @@ function edit(record, parent) {
     $("#fields").append(wrapper);
   }
   if (parent) {
+    if (media) $("#fields").append(el("small","写真・手書きは保存後に来店履歴で追加できます。"));
     run(async()=>{
       const {items} = await api("/visit-options");
       for (const {input,kind,label,wrapper} of groups) {
@@ -355,6 +376,11 @@ run(async () => {
   resetTimer();
   if (!document.hidden) document.body.hidden = false;
   owner = me.role === "owner";
+  if (me.images) {
+    const {imageTools}=await import("./images.js");
+    if (locked) return;
+    media=imageTools({el,row,button,run,api,owner,format});
+  }
   $("#user").textContent = me.display_name + (owner ? "（オーナー）" : "");
   await list();
   if (owner) await pending();

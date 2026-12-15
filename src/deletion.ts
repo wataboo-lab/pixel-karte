@@ -1,3 +1,4 @@
+import { purge } from "./images.ts";
 import type { Identity } from "./auth.ts";
 
 type SQL = (s: string, ...args: unknown[]) => D1PreparedStatement;
@@ -44,10 +45,15 @@ export async function deletion(db: D1Database, sql: SQL, actor: number, auth: Id
   return json(result.results[0],{status:202});
 }
 
-export async function finish(db: D1Database, sql: SQL, actor: number, id: number) {
+export async function finish(db: D1Database, sql: SQL, actor: number, id: number, bucket?: R2Bucket) {
   const pending = `SELECT * FROM deletion_jobs WHERE id=? AND completed_at IS NULL
     AND EXISTS (SELECT 1 FROM staff WHERE id=? AND role='owner' AND active=1)`;
   const args = [id,actor];
+  const scope = `visit_id IN (SELECT v.id FROM visits v JOIN (${pending}) j ON j.customer_id=v.customer_id
+    AND (j.visit_id IS NULL OR j.visit_id=v.id))`;
+  await purge(sql,bucket,scope,args);
+  if (await sql(`SELECT 1 FROM images WHERE ${scope} LIMIT 1`,...args).first())
+    return json({error:"画像消去中です。時間をおいて再試行してください。"},{status:503});
   const [,,done] = await db.batch([
     sql(`DELETE FROM visits WHERE customer_id=(SELECT customer_id FROM (${pending}))
       AND (SELECT visit_id IS NULL OR visit_id=visits.id FROM (${pending}))`,...args,...args),
