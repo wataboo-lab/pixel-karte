@@ -8,7 +8,7 @@ import worker from "../src/index.ts";
 // D1の使用部分だけをメモリ上のSQLiteに接続する。外部通信・永続化なし。
 function fixture() {
   const db = new DatabaseSync(":memory:");
-  for (const path of ["migrations/0001_initial.sql","tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
+  for (const path of ["migrations/0001_initial.sql","migrations/0002_stage1.sql","tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
   const DB = {
     prepare(sql) {
       const statement = db.prepare(sql);
@@ -49,7 +49,8 @@ test("未認証・無効・未登録・別Originを拒否",async()=>{
 });
 
 test("署名、店舗の宛先、期限、メールを照合",async t=>{
-  const {DB} = fixture();
+  const {DB,db} = fixture();
+  db.exec("UPDATE staff SET issuer='https://salon-test.cloudflareaccess.com',subject='test' WHERE role='staff' AND active=1");
   const {publicKey,privateKey} = await generateKeyPair("RS256");
   const jwk = await exportJWK(publicKey);
   t.mock.method(globalThis,"fetch",async()=>Response.json({keys:[{...jwk,kid:"test"}]}));
@@ -91,14 +92,168 @@ test("共有、かな検索、採番、ページング、競合、来店、削�
   const edited = await r("staff",item,"PUT",{...visit,memo:"架空の本文"});
   await r("staff",item,"DELETE",edited,403);
   await r("staff",path,"DELETE",updated,403);
-  await r("owner",item,"DELETE",edited);
+  async function remove(target,record,count) {
+    const check = await r("owner",target+"/delete-preview","POST",record);
+    assert.equal(check.affected,count);
+    const job = await r("owner",target,"DELETE",check,202);
+    await r("owner",target,"GET",undefined,404);
+    await r("owner","/deletions/"+job.id+"/finish","POST",{});
+  }
+  await remove(item,edited,1);
   await r("owner",item,"GET",undefined,404);
   await r("owner",visits,"POST",v,201);
-  await r("owner",path,"DELETE",updated);
+  await remove(path,updated,1);
   assert.equal(db.prepare("SELECT count(*) n FROM visits").get().n,0);
   const logs = db.prepare("SELECT * FROM audit_events").all();
   assert.equal(logs.filter(x=>x.result==="denied").length,2);
   assert.ok(logs.some(x=>x.result==="conflict"));
   assert.ok(logs.some(x=>x.target_type==="visits" && x.action==="create" && x.target_id===visit.id));
   assert.doesNotMatch(JSON.stringify(logs),/架空|example.test/);
+});
+
+test("静的ファイルもWorkerを先に通し有効職員だけに返す",async()=>{
+  assert.match(readFileSync("wrangler.toml","utf8"),/^run_worker_first = true$/m);
+  const {DB,db}=fixture();
+  for (const path of ["/","/app.js","/style.css"]) {
+    const file=readFileSync("public"+(path==="/" ? "/index.html" : path),"utf8");
+    for (const [user,status] of [["",401],["inactive",403],["staff",200]]) {
+      let calls=0;
+      const res=await worker.fetch(new Request("http://localhost"+path),{DB,
+        DEV_USER_EMAIL:user && user+"@example.test",ASSETS:{fetch(){calls++;return new Response(file);}}});
+      assert.equal(res.status,status);
+      assert.equal(calls,Number(status===200));
+      assert.equal(res.headers.get("cache-control"),"private, no-store");
+      if (calls) assert.equal(await res.text(),file);
+    }
+  }
+  assert.equal(db.prepare("SELECT count(*) n FROM access_events").get().n,3);
+});
+
+test("オーナーだけが主体を承認・変更・無効化できる",async()=>{
+  const {db,request:r}=fixture();
+  const data={role:"staff",active:true,email:"new@example.test",subject:"other",display_name:"架空"};
+  await r("staff","/staff","POST",data,403);
+  const {id}=await r("owner","/staff","POST",data);
+  await r("new","/me","GET",undefined,403);
+  const updated={...data,id,subject:data.email,role:"owner"};
+  await r("owner","/staff","POST",updated);
+  assert.equal((await r("new","/me")).role,"owner");
+  await r("new","/staff","POST",updated,403);
+  await r("owner","/staff","POST",{...updated,active:false});
+  await r("new","/me","GET",undefined,403);
+  const logs=db.prepare("SELECT * FROM audit_events WHERE target_type='staff'").all();
+  assert.equal(logs.filter(x=>x.target_id===id).length,3);
+  assert.doesNotMatch(JSON.stringify(logs),/架空|example.test/);
+});
+
+test("来店追加・編集で削除中断、非表示、消去失敗・再試行、親ID",async()=>{
+  const {db,request:r}=fixture();
+  const c=await r("staff","/customers","POST",{name:"架空"},201);
+  const p="/customers/"+c.id, v=p+"/visits";
+  const preview=()=>r("owner",p+"/delete-preview","POST",c);
+  await r("owner",p,"DELETE",c,400);
+  let check=await preview();
+  const data={visited_at:"2026-01-01T00:00:01.234Z",course:"架空"};
+  await r("staff",v+"/draft","POST",data);
+  await r("staff",v);
+  const entry=await r("staff",v,"POST",data,201);
+  await r("owner",p,"DELETE",check,409);
+  check=await preview();
+  await r("staff",v+"/"+entry.id,"PUT",{...entry,memo:"架空"});
+  await r("owner",p,"DELETE",check,409);
+  check=await preview();
+  const job=await r("owner",p,"DELETE",check,202);
+  await r("owner",p,"DELETE",check,403);
+  await r("staff",p,"PUT",c,409);
+  await r("staff",v,"POST",data,404);
+  await r("staff",v+"/"+entry.id,"GET",undefined,404);
+  assert.deepEqual((await r("staff","/customers")).items,[]);
+  const finish="/deletions/"+job.id+"/finish";
+  await r("staff",finish,"POST",{},403);
+  db.exec("CREATE TRIGGER fault BEFORE DELETE ON customers BEGIN SELECT RAISE(ABORT,'fault'); END");
+  await r("owner",finish,"POST",{},500);
+  assert.equal(db.prepare("SELECT count(*) n FROM visits").get().n,1);
+  assert.equal((await r("owner","/deletions")).length,1);
+  db.exec("DROP TRIGGER fault");
+  await r("owner",finish,"POST",{});
+  assert.deepEqual(await r("owner","/deletions"),[]);
+  assert.equal(db.prepare("SELECT count(*) n FROM audit_events WHERE target_type='visits' AND action IN ('list','draft') AND customer_id=? AND target_id IS NULL").get(c.id).n,2);
+  assert.ok(db.prepare("SELECT 1 FROM audit_events WHERE result='failed' AND target_type='deletion_jobs'").get());
+});
+
+test("署名済み主体と削除確認後のAccessログインが必要",async t=>{
+  const {DB,db,request:r}=fixture();
+  const c=await r("owner","/customers","POST",{name:"架空"},201);
+  const issuer="https://reauth-test.cloudflareaccess.com", email="owner@example.test";
+  db.prepare("UPDATE staff SET issuer=?,subject='first' WHERE id=1").run(issuer);
+  const {publicKey,privateKey}=await generateKeyPair("RS256");
+  const jwk=await exportJWK(publicKey);
+  const now=Math.floor(Date.now()/1000);
+  let login=now-60;
+  t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("certs")
+    ? Response.json({keys:[{...jwk,kid:"demo"}]})
+    : Response.json({user_uuid:"first",email,iat:login}));
+  async function send(subject,nonce,method,path,data,status) {
+    const jwt=await new SignJWT({email,identity_nonce:nonce}).setIssuer(issuer).setAudience("demo")
+      .setSubject(subject).setIssuedAt(now).setExpirationTime("5m")
+      .setProtectedHeader({alg:"RS256",kid:"demo"}).sign(privateKey);
+    const origin="https://demo.example.test";
+    const res=await worker.fetch(new Request(origin+"/api/v1"+path,{method,headers:{
+      Origin:origin,"Content-Type":"application/json","Cf-Access-Jwt-Assertion":jwt,
+      "Cf-Access-Authenticated-User-Email":email},body:JSON.stringify(data)}),
+      {DB,ACCESS_ISSUER:issuer,ACCESS_AUD:"demo"});
+    assert.equal(res.status,status);
+    return res.json();
+  }
+  await send("reassigned","old","GET","/me",undefined,403);
+  const check=await send("first","old","POST","/customers/1/delete-preview",c,200);
+  db.prepare("UPDATE deletion_checks SET started=?").run(now-10);
+  const remove=(nonce,status)=>send("first",nonce,"DELETE","/customers/1",check,status);
+  await remove("old",403);
+  await remove("new",403);
+  login=now;
+  await remove("new",202);
+  await remove("new",403);
+});
+
+test("Content-Lengthとストリームの実バイト数を制限",async()=>{
+  const {DB,request:r}=fixture();
+  await r("staff","/customers","POST",{name:"あ".repeat(14000)},413);
+  for (const length of ["40001","1"]) {
+    const req=new Request("http://localhost/api/v1/customers",{method:"POST",duplex:"half",
+      headers:{Origin:"http://localhost","Content-Type":"application/json","Content-Length":length},
+      body:new ReadableStream({start(ctrl){ctrl.enqueue(new Uint8Array(40000));ctrl.enqueue(new Uint8Array(1));ctrl.close();}})});
+    assert.equal((await worker.fetch(req,{DB,DEV_USER_EMAIL:"staff@example.test"})).status,413);
+    if (length==="40001") assert.equal(req.bodyUsed,false);
+  }
+});
+
+test("かな前方一致は索引を使用し部分一致も選べる",async()=>{
+  const {request:r,db}=fixture();
+  for (const kana of ["アカ","カイ","カア"]) await r("staff","/customers","POST",{name:"架空",kana},201);
+  const search=mode=>r("staff","/customers/search","POST",{q:"か",mode});
+  assert.deepEqual((await search("kana")).items.map(x=>x.kana),["カア","カイ"]);
+  assert.equal((await search("all")).items.length,3);
+  const plan=db.prepare("EXPLAIN QUERY PLAN SELECT id,name,kana,phone FROM visible_customers WHERE kana>=? AND kana<? ORDER BY kana,id LIMIT 21").all("カ","キ");
+  assert.match(JSON.stringify(plan),/SEARCH c USING INDEX customers_kana/);
+});
+
+test("個別来店の削除は兄弟を残し、期限切れや別対象の確認を拒否する",async()=>{
+  const {db,request:r}=fixture();
+  await r("owner","/customers","POST",{name:"架空"},201);
+  const path="/customers/1/visits";
+  const data={visited_at:"2026-01-01T00:00:00Z",course:"架空"};
+  const first=await r("staff",path,"POST",data,201);
+  const second=await r("staff",path,"POST",data,201);
+  const preview=()=>r("owner",path+"/1/delete-preview","POST",first);
+  const expired=await preview();
+  db.exec("UPDATE deletion_checks SET started=unixepoch()-301");
+  await r("owner",path+"/1","DELETE",expired,403);
+  await r("owner",path+"/2","DELETE",await preview(),409);
+  const job=await r("owner",path+"/1","DELETE",await preview(),202);
+  await r("staff",path+"/1","PUT",first,409);
+  assert.deepEqual((await r("staff",path)).items.map(x=>x.id),[second.id]);
+  await r("owner","/deletions/"+job.id+"/finish","POST",{});
+  assert.equal((await r("staff",path+"/2")).id,second.id);
+  assert.equal(db.prepare("SELECT count(*) n FROM visits").get().n,1);
 });

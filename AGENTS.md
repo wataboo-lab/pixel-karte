@@ -32,3 +32,9 @@
 - 修正はブランチを切り、確認してから本流へ取り込む
 - 破壊的変更（データ移行、削除、権限変更）は、影響と戻し方を書いてから行う
 - 区切りごとにバージョン番号を付けてリリースする
+
+## 現在の段階1
+
+- [README](README.md) の手動手順のみ。ローカルで npm run migrate、npm run seed、npm run check、npm test、npm run dev を使用できる。seed は架空のローカルDB限定。
+- [復旧とロールバック](docs/operations.md) の影響を確認してから移行する。scripts/recovery.mjs は店舗の隔離作業用。復元後は削除記録と失効を再確認する。
+- doctor、plan、apply、verify と運用MCPは段階4の予定で未提供。セットアップ資格の転用やAIによる自動確定は禁止。[移行・段階別方針](docs/migration.md) を参照。

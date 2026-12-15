@@ -1,0 +1,98 @@
+// Node 24. Only trusted, store-controlled D1 SQL dumps. No network or cloud credentials.
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync,writeFileSync,realpathSync,statSync } from "node:fs";
+import { createCipheriv,createDecipheriv,randomBytes,createHash } from "node:crypto";
+import { basename,dirname,resolve,relative,join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../",import.meta.url));
+function check(ok) { if (!ok) throw Error("invalid recovery input"); }
+function outside(path) {
+  check(relative(root,path).startsWith("../"));
+}
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+function seal(key,kind,data) {
+  const iv=randomBytes(12);
+  const cipher=createCipheriv("aes-256-gcm",key,iv);
+  cipher.setAAD(Buffer.from(kind));
+  const encrypted=cipher.update(data);
+  return Buffer.concat([iv,encrypted,cipher.final(),cipher.getAuthTag()]);
+}
+function open(key,kind,data) {
+  const cipher=createDecipheriv("aes-256-gcm",key,data.subarray(0,12));
+  cipher.setAAD(Buffer.from(kind));
+  cipher.setAuthTag(data.subarray(-16));
+  return Buffer.concat([cipher.update(data.subarray(12,-16)),cipher.final()]);
+}
+function ledger(db) {
+  const stores=db.prepare("SELECT id FROM store_identity").all();
+  check(stores.length===1);
+  const deleted=db.prepare(`SELECT customer_id,coalesce(visit_id,0) visit_id FROM deletion_jobs
+    UNION SELECT customer_id,visit_id FROM restored_deletions`).all();
+  const seq=db.prepare("SELECT name,seq FROM sqlite_sequence WHERE name IN ('customers','visits','staff','deletion_jobs')").all();
+  return {store:stores[0].id,deleted,seq};
+}
+function verify(db) {
+  check(db.prepare("PRAGMA integrity_check").get().integrity_check==="ok");
+  check(!db.prepare("PRAGMA foreign_key_check").get());
+  return ["customers","visits","staff","audit_events"].map(t=>db.prepare("SELECT count(*) n FROM "+t).get().n);
+}
+function replay(db,current) {
+  const old=ledger(db);
+  check(current.store===old.store);
+  const keys=new Set(current.deleted.map(x=>x.customer_id+"/"+x.visit_id));
+  check(old.deleted.every(x=>keys.has(x.customer_id+"/"+x.visit_id)));
+  db.exec("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; BEGIN; DELETE FROM deletion_checks; UPDATE staff SET active=0;");
+  for (const {customer_id:c,visit_id:v} of current.deleted) {
+    db.prepare("INSERT OR IGNORE INTO restored_deletions VALUES(?,?)").run(c,v);
+    if (v) {
+      db.prepare("DELETE FROM visits WHERE id=? AND customer_id=?").run(v,c);
+      check(!db.prepare("SELECT 1 FROM visits WHERE id=?").get(v));
+    } else {
+      db.prepare("DELETE FROM visits WHERE customer_id=?").run(c);
+      db.prepare("DELETE FROM customers WHERE id=?").run(c);
+      check(!db.prepare("SELECT 1 FROM customers WHERE id=?").get(c));
+    }
+  }
+  for (const {name,seq} of current.seq) {
+    const row=db.prepare("SELECT seq FROM sqlite_sequence WHERE name=?").get(name);
+    if (row) {
+      check(row.seq<=seq);
+      db.prepare("UPDATE sqlite_sequence SET seq=? WHERE name=?").run(seq,name);
+    } else db.prepare("INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)").run(name,seq);
+  }
+  db.exec("UPDATE deletion_jobs SET completed_at=CURRENT_TIMESTAMP WHERE completed_at IS NULL; COMMIT; VACUUM;");
+  return verify(db);
+}
+function main([mode,keyPath,input,journal,output,expected]) {
+  process.umask(0o077);
+  for (const p of [keyPath,input,journal,output]) outside(join(realpathSync(dirname(resolve(p))),basename(p)));
+  for (const p of [keyPath,input,...(mode==="restore"?[journal]:[])]) outside(realpathSync(p));
+  check(!(statSync(keyPath).mode & 0o077));
+  const key=readFileSync(keyPath);
+  check(key.length===32);
+  const write=(path,data)=>writeFileSync(path,data,{flag:"wx",mode:0o600});
+  const db=new DatabaseSync(":memory:");
+  if (mode==="backup") {
+    const sql=readFileSync(input);
+    db.exec(sql.toString());
+    const counts=verify(db);
+    const log=seal(key,"journal",JSON.stringify(ledger(db)));
+    const snapshot=seal(key,"snapshot",sql);
+    write(journal,log);
+    write(output,snapshot);
+    console.log(JSON.stringify({counts,journal:sha(log),snapshot:sha(snapshot)}));
+  } else {
+    check(mode==="restore");
+    const log=readFileSync(journal);
+    check(sha(log)===expected);
+    const current=JSON.parse(open(key,"journal",log));
+    db.exec(open(key,"snapshot",readFileSync(input)).toString());
+    const counts=replay(db,current);
+    const bytes=db.serialize();
+    write(output,bytes);
+    console.log(JSON.stringify({counts,sha256:sha(bytes)}));
+  }
+}
+try { main(process.argv.slice(2)); }
+catch { console.error("処理失敗。入力・鍵・世代・整合性・新規出力先を確認してください。公開禁止。"); process.exitCode=1; }

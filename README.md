@@ -2,19 +2,25 @@
 
 1サロンにつき専用のCloudflareアカウント、Worker、D1を1つずつ使用します。日本語UIとAPIは同一オリジンです。実行時依存はAccessのJWT検証に使う jose のみです。画像、課金、顧客数制限、開発元向けの権限はありません。
 
+**独立した検証用店舗・架空データ限定。実顧客の入力、既存店舗への配備、一般公開は禁止。** 実導入の条件は末尾を参照してください。
+
 ## ローカルで試す
 
 Node.js 24系とnpmを使用します。以下はローカルDBだけを使います。実データは入力しないでください。
 
 ```sh
-npm ci
-cp .env.example .dev.vars
+npm ci --include=optional
+npx --no-install wrangler --version
+node_modules/.bin/workerd --version
+test -e .dev.vars || cp .env.example .dev.vars
 npm run migrate
 npm run seed
 npm run check
 npm test
 npm run dev
 ```
+
+成功表示でも workerd が欠ける場合があります。OS・CPU、空き容量とユーザー割当、npm の omit、レジストリとプロキシを確認してください。新しい隔離コピーで `npm ci --include=optional --cache /十分な空きのある専用ディレクトリ` を再実行し、両方の版表示とローカル migrate まで確認します。ロックファイルを消したり整合性検証を無効化したりしません。
 
 http://127.0.0.1:8787/ を開きます。ローカル状態は .wrangler/ に保存されます。開発用メールはHTTPの localhost と 127.0.0.1 のみで有効です。外部公開やトンネル転送はしないでください。変更後は開発サーバーを再起動します。
 
@@ -27,7 +33,7 @@ http://127.0.0.1:8787/ を開きます。ローカル状態は .wrangler/ に保
 
 1. オーナーで架空の顧客を登録し、フリガナを「テスト」にして「てすと」で検索します。来店を登録し、編集後も再読み込みで反映されるか確認します。
 2. スタッフに切り替え、同じ記録が見え、削除ボタンが出ないことを確認します。別タブから同じ版を編集すると後の保存は409になります。
-3. オーナーに戻して来店や顧客を削除します。顧客を削除すると配下の来店も同時に消えます。監査記録は以下で確認できます。
+3. オーナーに戻して来店や顧客を削除します。対象と件数を確認し、非表示後の消去まで確認します。HTTPループバックの開発用職員だけはAccess再ログインを模擬します。監査記録は以下で確認できます。
 
 ```sh
 npx wrangler d1 execute DB --local --command "SELECT * FROM audit_events ORDER BY id DESC LIMIT 20"
@@ -35,61 +41,58 @@ npx wrangler d1 execute DB --local --command "SELECT * FROM audit_events ORDER B
 
 npm test はメモリ上のSQLiteと模擬公開鍵を使い、Workerの認証・権限・検索・競合・監査などを検証します。Accessのログアウトは本番の /cdn-cgi/access/logout を利用します。ローカルでは開発用メールが有効な間、再読み込みでその職員になります。
 
-## サロンでの設定手順（実環境用）
+## 検証店舗の手動構築（以下は外部操作を含む手順書）
 
-以下は店舗管理者が導入時に行う作業です。専用アカウントにログインし、対象を確認してください。実設定は配布用ファイルと分離し、台帳SQLも非公開で管理します。
+### 1. 対象確認と承認
 
-### 1. D1を作成
+検証専用アカウントの店主が `npx wrangler login` → `npx wrangler whoami`。ダッシュボードのアカウントIDと照合し、利用プラン、費用条件、Workers & Pages の全Worker・ルート、D1一覧、Access既存設定を確認します。対象違い、同名、既存データ、影響不明のリソースがあれば停止。上書き・再作成せず別途更新計画に切り替えます。
+
+`cp -n wrangler.toml wrangler.salon.toml` で検証専用の非追跡設定を作り、先頭のセクション外に `account_id = "00000000000000000000000000000000"` を追加して対象IDに置換。環境変数による別アカウント指定を外し、name と database_name は未使用の検証名に変更します。以後すべて同じ設定を指定し、`npx wrangler d1 list --config wrangler.salon.toml` でも照合。作成先・差分・料金・停止条件を記録し、店主承認後だけ先に進みます。実設定は店舗管理の専用作業コピー内のこのファイルだけに置きます。鍵・出力・画像・移行対応表はリポジトリ外の店舗専用暗号化領域に限定します。
+
+### 2. 初回配備より先に全Workerを保護
+
+1. 専用アカウントで Zero Trust 初期設定を完了し、チーム名とIdPを設定。[Workers & Pages → Protect all Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) で **All traffic**（本番とプレビュー、今後の新規Workerも対象）を選択。プレビューだけの設定では進みません。全拒否から開始し、Bypass・全員許可を作らず、本人確認した個別の検証用メールだけ許可します。
+2. Accessのアプリとグローバルセッションを短く設定（例15分、利用可能な最短設定を確認）。メールOTPではメール側のMFAを必須にします。Google等のIdPではIdP側でMFAを強制し、OTPなど迂回可能な方式を無効化します。共有端末はOSの自動ロックを併用します。
+3. Zero Trust のチームドメインから `ACCESS_ISSUER`（例 `https://example-team.cloudflareaccess.com`、末尾スラッシュなし）、Access → Applications → 対象アプリの Application Audience (AUD) Tag から `ACCESS_AUD`（例 `replace-with-application-aud` を実タグで置換）を設定。開発用変数は配備禁止。workers.dev が使えます。独自ドメインは任意です。追加時はその全経路も保護し、preview_urls は false を維持します。
+
+### 3. 新規DBと初回オーナー
+
+以下の名前はダミーです。作成後に返る database_id を設定の DB に反映し、バインディングの重複がないことを確認してから移行します。
 
 ```sh
-cp wrangler.toml wrangler.salon.toml
-npx wrangler d1 create pixel-karte --config wrangler.salon.toml
-```
-
-作成結果の database_id を wrangler.salon.toml のダミー値と置き換えます。バインディング名は DB です。CLIが設定を追記した場合は重複をなくします。
-
-### 2. マイグレーションと職員登録
-
-```sh
+npx wrangler d1 create pixel-karte-demo --config wrangler.salon.toml
 npx wrangler d1 migrations apply DB --remote --config wrangler.salon.toml
-```
-
-店舗のD1コンソールで、以下の架空例を店舗の職員に置き換えて登録します。最初のオーナーを事前指定し、テスト用のseedは実行しません。
-
-```sql
-INSERT INTO staff(email,role,display_name) VALUES ('manager@example.test','owner','架空 店長');
-INSERT INTO staff(email,role,display_name) VALUES ('member@example.test','staff','架空 担当');
-```
-
-退職時は対象の staff.active を 0 に更新し、Access許可を外してセッションも失効させます。職員IDは監査用に保持します。
-
-### 3. Accessを先に設定
-
-- `workers.dev` で運用できます。独自ドメインは任意です。`workers_dev = true`、`preview_urls = false` のままにします。
-- [Cloudflare AccessをWorker単位で設定](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)すると、`workers.dev` の全経路と、追加した独自ドメインの全経路を保護できます。個別の職員メールのみ許可し、Bypassは作りません。IdPと多要素認証を設定します。
-- wrangler.salon.toml の ACCESS_ISSUER をチームの発行元URL（末尾のスラッシュなし）、ACCESS_AUD を当該アプリのAudienceタグに変更します。DEV_USER_EMAIL は配備しません。
-- 独自ドメインを使う場合のみ、同ファイルの最初のセクションより前に次の行を追加し、ホスト名を店舗管理のCloudflareゾーン内の専用ホスト名に置き換えます。
-
-```toml
-routes = [{ pattern = "karte.example.test", custom_domain = true }]
-```
-
-Workerは静的ファイルも含めて [Access JWT](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/) の署名・発行元・宛先・期限を検証し、メールが Cf-Access-Authenticated-User-Email と一致して有効な台帳にある場合だけ応答します。
-
-### 4. デプロイと受入確認
-
-```sh
 npx wrangler deploy --config wrangler.salon.toml
 ```
 
-架空データで画面・静的ファイル・APIの全経路について、未認証、無効職員、別店舗の資格、一般職員の削除を拒否することを確認します。ログアウト後に戻る操作や別タブで再取得できないことも確認します。共有端末は自動ロックを設定し、利用後に全タブを閉じます。外部ログに本文や個人情報を送らないでください。
+空台帳の段階では全員403です。Accessで事前指定した店主がログインし、店主管理下で[Accessの本人ID](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)（get-identity の user_uuid と JWT の sub）、発行元とメールを照合。トークンを外部の解析サイトやログに貼りません。店主だけがD1コンソールで初回に限り次の架空例を置換して実行し、最初のログイン者に権限を付与する方式は使いません。seed はローカル限定です。
+
+```sql
+INSERT INTO staff(email,role,display_name,issuer,subject)
+SELECT 'manager@example.test','owner','架空 店長','https://example-team.cloudflareaccess.com','dummy-owner-id'
+WHERE NOT EXISTS (SELECT 1 FROM staff);
+INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
+SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND subject='dummy-owner-id';
+```
+
+既存DBの更新では [影響・復旧と職員運用](docs/operations.md) に従います。一般職員にD1・Cloudflare管理権限を与えません。
+
+### 4. 実環境での受入試験（未実施）
+
+各ホストの `/`、`/app.js`、`/style.css`、`/api/v1/me`、顧客・来店APIで未認証時にAccessが遮断し、別店舗・無効職員も本文取得不可、プレビュー無効、有効職員のみ200を確認します。Workerの401はJWT署名・期限・発行元・AUD・メールヘッダーを、403は台帳の有効状態・主体・役割・Origin・削除再認証を確認します。Access自体の拒否はAccessログで区別します。
+
+別タブで入力中にログアウト、失効、戻る、スリープ復帰、別人ログインを試し、表示と入力が残らないことを確認します。タブ通知は同一オリジン内です。共有端末は利用ホストを一つに統一し、全タブを閉じてIdPからも退出してください。5分無操作でログアウト、表示中は毎分と再表示時に台帳を再確認します。通信失敗・認証切れでは未保存入力も消えます。削除の再認証・障害復旧と退職試験は [運用手順](docs/operations.md) を参照してください。
 
 ## API
 
-共通接頭辞は `/api/v1` です。GET以外には同一オリジンの Origin と application/json の本文が必要です。PUTは全項目の置換で、省略した任意項目は空になります。PUTとDELETEには取得時の数値 version を含めます。
+共通接頭辞は `/api/v1` です。GET以外には同一オリジンの Origin と application/json の本文が必要です。PUTは全項目の置換で、省略した任意項目は空になります。PUTと削除確認には取得時の数値 version を含めます。本文は40,000バイトまでです。
 
 | メソッド | パス | 用途 |
 |---|---|---|
+| POST | /staff | オーナー限定の職員登録・変更 |
+| POST | 顧客または来店の詳細パス + /delete-preview | オーナー限定の削除確認 |
+| GET | /deletions | オーナー限定の消去未完了一覧 |
+| POST | /deletions/:id/finish | オーナー限定の消去・再試行 |
 | GET | /me | 現在の職員 |
 | GET・POST | /customers | 一覧・登録 |
 | POST | /customers/search | 本文の q で氏名・かな・電話・メール・番号を検索 |
@@ -105,4 +108,4 @@ npx wrangler deploy --config wrangler.salon.toml
 
 ## 実データ導入前の残作業
 
-本段階の削除は確認後の物理削除です。削除前の再認証、バックアップと隔離復元、復元時の削除再適用、実環境でのAccess試験が済むまで架空データで運用してください。AI連携は下書きの形式確認までです。外部モデル呼び出し、委任、承認・確定フローはありません。AIに職員の認証情報を渡さないでください。
+実Accessでの上記試験、店主による権限・保持期間の承認、独立媒体でのバックアップと隔離復元・削除再適用、本人再認証を実証するまで導入不可です。[移行方針と段階別の範囲](docs/migration.md) と [公開条件](SECURITY.md) も参照してください。AIは下書きの検証だけです。外部モデルやMCPへ職員資格を渡さず、自動確定を認めません。

@@ -27,3 +27,8 @@ article p,section>p,nav .row{margin-top:12px}
 dialog{width:min(480px,96%)}dialog::backdrop{background:#102c2b80}
 label{display:block;margin:12px 0;font-size:14px}label input,label textarea{display:block;margin-top:4px;font-size:16px}
 @media(max-width:760px){main{display:block;margin:12px auto}aside,section{padding:16px;margin-bottom:12px}nav{max-height:34vh;overflow:auto}header{gap:6px;font-size:12px}strong{font-size:17px}}
+#search{flex-wrap:wrap}
+#search>input{flex:1}
+#search label{width:100%;margin:0}
+#search label input{width:auto;display:inline;margin-right:6px}
+#pending:not(:empty){padding:12px}
