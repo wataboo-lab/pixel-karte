@@ -11,12 +11,7 @@ function node() {
     setAttribute(){},dataset:{}
   };
 }
-function storage() {
-  const values=new Map();
-  return {getItem:key=>values.get(key) ?? null,
-    setItem(key,value){values.set(key,String(value))},removeItem(key){values.delete(key)}};
-}
-async function tab(channels=[], sessionStorage=storage(), fetch, confirm=()=>false) {
+async function tab(channels=[], fetch, confirm=()=>false) {
   const nodes=new Map();
   function get(selector) {
     if (!nodes.has(selector)) nodes.set(selector,node());
@@ -29,7 +24,7 @@ async function tab(channels=[], sessionStorage=storage(), fetch, confirm=()=>fal
     document:{body:node(),createElement:node,querySelector:get,querySelectorAll:()=>[],
       addEventListener(name,fn){events[name]=fn}},
     location:{assign(path){state.path=path}},
-    sessionStorage,localStorage:storage(),crypto:{randomUUID:()=>"test-lock"},confirm,
+    localStorage:{setItem(){}},crypto:{randomUUID:()=>"test-lock"},confirm,
     setTimeout(){},clearTimeout(){},setInterval(){},matchMedia:()=>({matches:false}),
     BroadcastChannel:class {
       constructor(){channels.push(this)}
@@ -78,61 +73,56 @@ test("復帰時の失効はロックし、来店時刻を触らない編集で�
 });
 
 
-test("再認証削除は離脱後も同じタブで確定確認し、確認前に削除しない",async()=>{
-  const channels=[], saved=storage(), otherStorage=storage();
-  const check={customer_id:1,version:1,affected:0,challenge:"fictional-check",local:false};
-  const calls=[], confirmations=[];
-  const fetch=async(path,options)=>{
-    calls.push([path,options.method]);
-    return Response.json(path.endsWith("/me") ? {id:1,role:"owner"} :
-      path.endsWith("/delete-preview") ? check :
-      path.endsWith("/customers/1") ? {id:1,name:"架空",version:1} :
-      path.endsWith("/deletions") ? [] : {items:[]});
-  };
-  const a=await tab(channels,saved,fetch,()=>true);
-  const b=await tab(channels,otherStorage);
-  otherStorage.setItem("delete-check",JSON.stringify(check));
-  await a.context.show(1);
-  const actions=a.get("#detail").children[1].children;
-  let release;
-  const originalFetch=a.context.fetch;
-  a.context.fetch=(path,options)=>path.endsWith("/me") ?
-    new Promise(resolve=>{release=resolve}) : originalFetch(path,options);
-  const verifying=a.context.verify();
-  await actions.find(x=>x.textContent==="削除").onclick();
-  release(Response.json({error:"expired"},{status:401}));
-  await verifying;
-  assert.equal(a.state.path,"/cdn-cgi/access/logout");
-  a.events.pagehide();
-  assert.equal(saved.getItem("delete-check"),JSON.stringify(check));
-  assert.equal(otherStorage.getItem("delete-check"),null);
-  for (const t of [a,b]) {
-    assert.equal(t.context.document.body.children[0].href,"/");
-    for (const id of ["#fields","#detail","#list"]) assert.equal(t.get(id).children.length,0);
-  }
-  await tab([],saved,fetch,message=>{confirmations.push(message);return false});
-  assert.equal(confirmations.length,1);
-  assert.match(confirmations[0],/架空.*削除/);
-  assert.equal(saved.getItem("delete-check"),null);
-  assert.ok(!calls.some(([,method])=>method==="DELETE"));
-  saved.setItem("delete-check",JSON.stringify(check));
-  const resumed=await tab([],saved,fetch,()=>true);
-  assert.equal(calls.filter(([,method])=>method==="DELETE").length,1);
-  assert.ok(calls.some(([path,method])=>path==="/api/v1/deletions/1/finish" && method==="POST"));
-  assert.equal(resumed.get("#detail").children[0].textContent,"消去を確認しました。");
-  assert.equal(saved.getItem("delete-check"),null);
-});
+for (const visit of [false,true]) {
+  test((visit ? "来店" : "顧客")+"削除は確認1回で確定し、キャンセル時はプレビューで止まる",async()=>{
+    const calls=[], confirmations=[], channels=[];
+    const target="/api/v1/customers/1"+(visit ? "/visits/2" : "");
+    const check={customer_id:1,visit_id:visit ? 2 : null,version:visit ? 2 : 1,
+      affected:visit ? 1 : 3,challenge:"fictional-check"};
+    const fetch=async(path,options)=>{
+      calls.push([path,options.method,options.body && JSON.parse(options.body)]);
+      return Response.json(path.endsWith("/me") ? {id:1,role:"owner"} :
+        path.endsWith("/delete-preview") ? check :
+        options.method==="DELETE" ? {id:7} :
+        path.endsWith("/customers/1") ? {id:1,name:"架空",version:1} :
+        path.includes("/visits?") ? {items:[{id:2,version:2,visited_at:"2026-01-01T00:00:00Z",course:"架空"}]} :
+        path.endsWith("/deletions") ? [] : {items:[]});
+    };
+    const a=await tab(channels,fetch,message=>{
+      confirmations.push(message);
+      return confirmations.length===2;
+    });
+    const other=await tab(channels);
+    await a.context.show(1);
+    const detail=a.get("#detail");
+    const container=visit ? detail.children.at(-1) : detail;
+    const remove=container.children[1].children.find(x=>x.textContent==="削除");
+    calls.length=0;
+    await remove.onclick();
+    const preview=[target+"/delete-preview","POST",{version:check.version}];
+    assert.deepEqual(calls,[preview]);
+    assert.equal(confirmations.length,1);
+    assert.match(confirmations[0],visit ? /No. 1 架空.*の来店（来店 1件）/ : /No. 1 架空.*顧客と全来店（来店 3件）/);
+    await remove.onclick();
+    assert.equal(confirmations.length,2);
+    assert.deepEqual(calls.slice(1,3),[preview,[target,"DELETE",{version:check.version,challenge:check.challenge}]]);
+    assert.ok(calls.some(([path,method])=>path==="/api/v1/deletions/7/finish" && method==="POST"));
+    assert.equal(detail.children[0].textContent,"消去を確認しました。");
+    assert.equal(a.state.path,undefined);
+    assert.equal(other.get("#search").cleared,undefined);
+  });
+}
 
-test("通常の離脱・ログアウトと別タブ通知は再認証の保存値を消す",async()=>{
+test("離脱・ログアウト・別タブ通知で表示と入力を消す",async()=>{
   for (const event of ["pagehide","logout","channel","storage"]) {
-    const saved=storage(), channels=[], t=await tab(channels,saved);
-    saved.setItem("delete-check","fictional-check");
-    if (event!=="pagehide") t.context.logout(true);
+    const channels=[], t=await tab(channels);
+    t.context.edit({name:"架空"},null);
+    t.get("#detail").append(node());
     if (event==="pagehide") t.events.pagehide();
     if (event==="logout") t.get("#logout").onclick({preventDefault(){}});
     if (event==="channel") channels[0].onmessage();
     if (event==="storage") t.events.storage({key:"karte-lock"});
-    t.events.pagehide();
-    assert.equal(saved.getItem("delete-check"),null,event);
+    assert.equal(t.context.document.body.children[0].href,"/",event);
+    for (const id of ["#fields","#detail","#list"]) assert.equal(t.get(id).children.length,0,event);
   }
 });

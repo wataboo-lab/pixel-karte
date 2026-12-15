@@ -4,29 +4,12 @@ type SQL = (s: string, ...args: unknown[]) => D1PreparedStatement;
 type Target = { customer: number; visit: number | null };
 const json = Response.json.bind(Response);
 
-async function loggedInAfter(auth: Identity, started: number, now: number) {
-  try {
-    const res = await fetch(auth.issuer+"/cdn-cgi/access/get-identity",{
-      headers:{Cookie:"CF_Authorization="+auth.token},redirect:"error",signal:AbortSignal.timeout(5000)
-    });
-    if (!res.ok) return false;
-    const data = await res.json<{user_uuid:string;email:string;iat:number}>();
-    return data.user_uuid === auth.subject && data.email.toLowerCase() === auth.email
-      && Number.isSafeInteger(data.iat) && data.iat > started && data.iat <= now;
-  } catch { return false; }
-}
-
 export async function deletion(db: D1Database, sql: SQL, actor: number, auth: Identity,
     target: Target, version: number, challenge?: string) {
   const {customer, visit} = target;
-  const local = auth.issuer === "local";
-  const now = Math.floor(Date.now()/1000);
-  const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(auth.nonce));
-  const hash = Array.from(new Uint8Array(digest)).join("-");
   const type = visit ? "visits" : "customers";
   const log = (action: string) => sql(`INSERT INTO audit_events(actor_id,action,target_type,target_id,customer_id,result)
     VALUES(?,?,?,?,?,CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`,actor,action,type,visit ?? customer,customer);
-  if (!local && !auth.nonce) throw json({error:"Accessのセッションを確認できません。"},{status:403});
   // Capture the version, related changes and count in a single snapshot.
   const snapshot = `SELECT c.id customer_id, v.id visit_id, c.visit_revision revision,
     CASE WHEN v.id IS NULL THEN c.version ELSE v.version END version,
@@ -38,24 +21,15 @@ export async function deletion(db: D1Database, sql: SQL, actor: number, auth: Id
   if (challenge === undefined) {
     const key = crypto.randomUUID();
     const [,result] = await db.batch([
-      sql("DELETE FROM deletion_checks WHERE started<?",now-300),
+      sql("DELETE FROM deletion_checks WHERE started<unixepoch()-300"),
+      // Migration 0002 requires session_hash, but previews no longer store session data.
       sql(`INSERT INTO deletion_checks
-        SELECT ?,?,customer_id,visit_id,version,revision,affected,?,? FROM (${snapshot}) WHERE version=?
-        RETURNING challenge,customer_id,visit_id,version,affected`,key,actor,hash,now,...args,version),
+        SELECT ?,?,customer_id,visit_id,version,revision,affected,'',unixepoch() FROM (${snapshot}) WHERE version=?
+        RETURNING challenge,customer_id,visit_id,version,affected`,key,actor,...args,version),
       log("delete_preview")
     ]);
     if (!result.results.length) return json({error:"対象を再確認してください。"},{status:409});
-    return json({...result.results[0] as object, local});
-  }
-  // Access JWT issuance alone is insufficient. Require a different Access identity session.
-  const fresh = local || (Number.isSafeInteger(auth.issued) && auth.issued <= now);
-  const check = await sql(`SELECT started,session_hash FROM deletion_checks WHERE challenge=? AND actor_id=?`,
-    challenge,actor).first<{started:number;session_hash:string}>();
-  if (!check || !fresh || now-check.started>300 ||
-      (!local && (auth.issued<=check.started || hash===check.session_hash || !await loggedInAfter(auth,check.started,now)))) {
-    await sql("INSERT INTO audit_events(actor_id,action,target_type,target_id,customer_id,result) VALUES(?,?,?,?,?,'denied')",
-      actor,"reauth",type,visit ?? customer,customer).run();
-    return json({error:"同じオーナーで再ログインして確認し直してください。"},{status:403});
+    return json(result.results[0]);
   }
   const [result] = await db.batch([
     sql(`INSERT INTO deletion_jobs(actor_id,customer_id,visit_id,affected)
@@ -66,7 +40,7 @@ export async function deletion(db: D1Database, sql: SQL, actor: number, auth: Id
       RETURNING id,customer_id,visit_id,affected`,...args,challenge,actor,version),
     log("delete"),sql("DELETE FROM deletion_checks WHERE challenge=? AND actor_id=?",challenge,actor)
   ]);
-  if (!result.results.length) return json({error:"変更がありました。再確認してください。"},{status:409});
+  if (!result.results.length) return json({error:"確認の期限が切れたか、対象が変更されました。再確認してください。"},{status:409});
   return json(result.results[0],{status:202});
 }
 

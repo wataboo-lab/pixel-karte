@@ -26,14 +26,9 @@ function button(label, fn, cls) {
   b.onclick = run(fn);
   return b;
 }
-let locked = false, leavingForReauth = false, actor, timer;
+let locked = false, actor, timer;
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("karte-lock") : null;
-const pendingKey = "delete-check";
-function lock(notify = false, keepCheck = false) {
-  if (!keepCheck) {
-    leavingForReauth = false;
-    try { sessionStorage.removeItem(pendingKey); } catch { /* storage may be disabled */ }
-  }
+function lock(notify = false) {
   if (locked) return;
   locked = true;
   clearTimeout(timer);
@@ -58,9 +53,8 @@ function lock(notify = false, keepCheck = false) {
     if (notify) localStorage.setItem("karte-lock",crypto.randomUUID());
   } catch { /* storage may be disabled */ }
 }
-function logout(keepCheck = false) {
-  leavingForReauth = keepCheck;
-  lock(true,keepCheck);
+function logout() {
+  lock(true);
   location.assign("/cdn-cgi/access/logout");
 }
 if (channel) channel.onmessage = () => lock();
@@ -102,8 +96,7 @@ document.addEventListener("visibilitychange",()=>{
   else if (!locked) verify();
   else document.body.hidden = false;
 });
-// Only the same-tab reauthentication departure may retain the deletion check.
-window.addEventListener("pagehide",()=>lock(false,leavingForReauth));
+window.addEventListener("pagehide",()=>lock());
 setInterval(verify,60000);
 
 async function pending() {
@@ -118,13 +111,8 @@ async function pending() {
       },"danger"));
   }
 }
-async function approve(check) {
-  const path = "/customers/"+check.customer_id;
-  const c = await api(path);
-  const target = path+(check.visit_id ? "/visits/"+check.visit_id : "");
-  const label = check.visit_id ? format((await api(target)).visited_at)+" の来店" : "顧客と全来店";
-  if (!confirm("No. "+c.id+" "+c.name+" "+label+"（来店 "+check.affected+"件）を削除します。元に戻せません。")) return;
-  const job = await api(target,"DELETE",check);
+async function deleteRecord(target, {challenge,version}) {
+  const job = await api(target,"DELETE",{challenge,version});
   generation++;
   selected = null;
   detail.replaceChildren(el("p","非表示にしました。消去処理中です。"));
@@ -175,11 +163,8 @@ async function show(id, n = 1) {
       const target = path+(isVisit ? "/visits/"+record.id : "");
       const check = await api(target+"/delete-preview","POST",{version:record.version});
       const label = isVisit ? format(record.visited_at)+" の来店" : "顧客と全来店";
-      if (!confirm("No. "+id+" "+c.name+" "+label+"（来店 "+check.affected+"件）\n"+
-          (check.local ? "ローカル確認に進みます。" : "再認証後、5分以内に同じタブでトップに戻り、確定してください。"))) return;
-      if (check.local) return approve(check);
-      sessionStorage.setItem(pendingKey,JSON.stringify(check));
-      logout(true);
+      if (!confirm("カルテ No. "+id+" "+c.name+" "+label+"（来店 "+check.affected+"件）を削除します。元に戻せません。")) return;
+      await deleteRecord(target,check);
     },"danger"));
     return buttons;
   }
@@ -258,10 +243,5 @@ run(async () => {
   owner = me.role === "owner";
   $("#user").textContent = me.display_name + (owner ? "（オーナー）" : "");
   await list();
-  if (owner) {
-    await pending();
-    const saved = sessionStorage.getItem(pendingKey);
-    sessionStorage.removeItem(pendingKey);
-    if (saved) await approve(JSON.parse(saved));
-  }
+  if (owner) await pending();
 })();

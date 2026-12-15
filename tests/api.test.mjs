@@ -163,7 +163,7 @@ test("来店追加・編集で削除中断、非表示、消去失敗・再試�
   await r("owner",p,"DELETE",check,409);
   check=await preview();
   const job=await r("owner",p,"DELETE",check,202);
-  await r("owner",p,"DELETE",check,403);
+  await r("owner",p,"DELETE",check,409);
   await r("staff",p,"PUT",c,409);
   await r("staff",v,"POST",data,404);
   await r("staff",v+"/"+entry.id,"GET",undefined,404);
@@ -181,22 +181,22 @@ test("来店追加・編集で削除中断、非表示、消去失敗・再試�
   assert.ok(db.prepare("SELECT 1 FROM audit_events WHERE result='failed' AND target_type='deletion_jobs'").get());
 });
 
-test("署名済み主体と削除確認後のAccessログインが必要",async t=>{
+test("署名済みの同一JWTでプレビューと削除ができ、別の主体は拒否する",async t=>{
   const {DB,db,request:r}=fixture();
   const c=await r("owner","/customers","POST",{name:"架空"},201);
-  const issuer="https://reauth-test.cloudflareaccess.com", email="owner@example.test";
+  const issuer="https://delete-test.cloudflareaccess.com", email="owner@example.test";
   db.prepare("UPDATE staff SET issuer=?,subject='first' WHERE id=1").run(issuer);
   const {publicKey,privateKey}=await generateKeyPair("RS256");
   const jwk=await exportJWK(publicKey);
-  const now=Math.floor(Date.now()/1000);
-  let login=now-60;
-  t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("certs")
-    ? Response.json({keys:[{...jwk,kid:"demo"}]})
-    : Response.json({user_uuid:"first",email,iat:login}));
-  async function send(subject,nonce,method,path,data,status) {
-    const jwt=await new SignJWT({email,identity_nonce:nonce}).setIssuer(issuer).setAudience("demo")
-      .setSubject(subject).setIssuedAt(now).setExpirationTime("5m")
-      .setProtectedHeader({alg:"RS256",kid:"demo"}).sign(privateKey);
+  const requests=[];
+  t.mock.method(globalThis,"fetch",async url=>{
+    requests.push(String(url));
+    return Response.json({keys:[{...jwk,kid:"demo"}]});
+  });
+  const sign=subject=>new SignJWT({email}).setIssuer(issuer).setAudience("demo")
+    .setSubject(subject).setExpirationTime("5m")
+    .setProtectedHeader({alg:"RS256",kid:"demo"}).sign(privateKey);
+  async function send(jwt,method,path,data,status) {
     const origin="https://demo.example.test";
     const res=await worker.fetch(new Request(origin+"/api/v1"+path,{method,headers:{
       Origin:origin,"Content-Type":"application/json","Cf-Access-Jwt-Assertion":jwt,
@@ -205,15 +205,33 @@ test("署名済み主体と削除確認後のAccessログインが必要",async 
     assert.equal(res.status,status);
     return res.json();
   }
-  await send("reassigned","old","GET","/me",undefined,403);
-  const check=await send("first","old","POST","/customers/1/delete-preview",c,200);
-  db.prepare("UPDATE deletion_checks SET started=?").run(now-10);
-  const remove=(nonce,status)=>send("first",nonce,"DELETE","/customers/1",check,status);
-  await remove("old",403);
-  await remove("new",403);
-  login=now;
-  await remove("new",202);
-  await remove("new",403);
+  const jwt=await sign("first");
+  const check=await send(jwt,"POST","/customers/1/delete-preview",c,200);
+  await send(await sign("reassigned"),"DELETE","/customers/1",check,403);
+  await send(jwt,"DELETE","/customers/1",check,202);
+  await send(jwt,"DELETE","/customers/1",check,409);
+  assert.deepEqual(requests,[issuer+"/cdn-cgi/access/certs"]);
+  const logs=db.prepare("SELECT action,result FROM audit_events WHERE action IN ('delete_preview','delete') ORDER BY id").all();
+  assert.deepEqual(logs.map(x=>[x.action,x.result]),[["delete_preview","ok"],["delete","ok"],["delete","conflict"]]);
+});
+
+test("削除確認はオーナー本人に限定し、版や件数が違えば拒否する",async()=>{
+  const {db,request:r}=fixture();
+  await r("owner","/staff","POST",{role:"owner",active:true,email:"other@example.test",
+    subject:"other@example.test",display_name:"架空"});
+  const c=await r("owner","/customers","POST",{name:"架空"},201);
+  const path="/customers/1";
+  const preview=()=>r("owner",path+"/delete-preview","POST",c);
+  await r("staff",path+"/delete-preview","POST",c,403);
+  const check=await preview();
+  await r("other",path,"DELETE",check,409);
+  await r("staff",path,"DELETE",check,403);
+  db.exec("UPDATE deletion_checks SET affected=affected+1");
+  await r("owner",path,"DELETE",check,409);
+  const stale=await preview();
+  await r("staff",path,"PUT",{...c,name:"架空変更"});
+  await r("owner",path,"DELETE",stale,409);
+  assert.deepEqual(await r("owner","/deletions"),[]);
 });
 
 test("Content-Lengthとストリームの実バイト数を制限",async()=>{
@@ -248,7 +266,7 @@ test("個別来店の削除は兄弟を残し、期限切れや別対象の確�
   const preview=()=>r("owner",path+"/1/delete-preview","POST",first);
   const expired=await preview();
   db.exec("UPDATE deletion_checks SET started=unixepoch()-301");
-  await r("owner",path+"/1","DELETE",expired,403);
+  await r("owner",path+"/1","DELETE",expired,409);
   await r("owner",path+"/2","DELETE",await preview(),409);
   const job=await r("owner",path+"/1","DELETE",await preview(),202);
   await r("staff",path+"/1","PUT",first,409);
