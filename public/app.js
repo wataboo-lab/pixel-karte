@@ -26,10 +26,14 @@ function button(label, fn, cls) {
   b.onclick = run(fn);
   return b;
 }
-let locked = false, actor, timer;
+let locked = false, leavingForReauth = false, actor, timer;
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("karte-lock") : null;
 const pendingKey = "delete-check";
 function lock(notify = false, keepCheck = false) {
+  if (!keepCheck) {
+    leavingForReauth = false;
+    try { sessionStorage.removeItem(pendingKey); } catch { /* storage may be disabled */ }
+  }
   if (locked) return;
   locked = true;
   clearTimeout(timer);
@@ -51,11 +55,11 @@ function lock(notify = false, keepCheck = false) {
   document.body.hidden = false;
   if (notify) channel?.postMessage("lock");
   try {
-    if (!keepCheck) sessionStorage.removeItem(pendingKey);
     if (notify) localStorage.setItem("karte-lock",crypto.randomUUID());
   } catch { /* storage may be disabled */ }
 }
 function logout(keepCheck = false) {
+  leavingForReauth = keepCheck;
   lock(true,keepCheck);
   location.assign("/cdn-cgi/access/logout");
 }
@@ -76,10 +80,10 @@ async function api(path, method = "GET", data) {
     });
     result = await response.json();
   } catch {
-    lock(true);
+    if (!locked) lock(true);
     throw Error();
   }
-  if ([401,403].includes(response.status)) lock(true);
+  if (!locked && [401,403].includes(response.status)) lock(true);
   if (locked) throw Error();
   if (!response.ok) throw Error(result.error);
   return result;
@@ -91,14 +95,15 @@ async function verify() {
     if (document.hidden) return;
     if (actor !== me.id || owner !== (me.role==="owner")) lock(true);
     else document.body.hidden = false;
-  } catch { lock(true); }
+  } catch { if (!locked) lock(true); }
 }
 document.addEventListener("visibilitychange",()=>{
   if (document.hidden && !locked) document.body.hidden = true;
   else if (!locked) verify();
   else document.body.hidden = false;
 });
-window.addEventListener("pagehide",()=>lock());
+// Only the same-tab reauthentication departure may retain the deletion check.
+window.addEventListener("pagehide",()=>lock(false,leavingForReauth));
 setInterval(verify,60000);
 
 async function pending() {
