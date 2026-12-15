@@ -4,6 +4,8 @@
 name = "pixel-karte-example"
 main = "src/index.ts"
 compatibility_date = "2026-12-14"
+workers_dev = true
+preview_urls = false
 
 # D1（カルテ本文）
 # [[d1_databases]]

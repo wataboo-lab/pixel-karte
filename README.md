@@ -65,9 +65,10 @@ INSERT INTO staff(email,role,display_name) VALUES ('member@example.test','staff'
 
 ### 3. Accessを先に設定
 
-- この例では店舗管理のCloudflareゾーンに専用ホストを用意します。Zero TrustのAccessでセルフホスト型アプリを作り、ホスト全体を保護します。個別の職員メールのみ許可し、Bypassは作りません。IdPと多要素認証を設定します。
+- `workers.dev` で運用できます。独自ドメインは任意です。`workers_dev = true`、`preview_urls = false` のままにします。
+- [Cloudflare AccessをWorker単位で設定](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)すると、`workers.dev` の全経路と、追加した独自ドメインの全経路を保護できます。個別の職員メールのみ許可し、Bypassは作りません。IdPと多要素認証を設定します。
 - wrangler.salon.toml の ACCESS_ISSUER をチームの発行元URL（末尾のスラッシュなし）、ACCESS_AUD を当該アプリのAudienceタグに変更します。DEV_USER_EMAIL は配備しません。
-- 同ファイルの先頭、最初のセクションより前に次の行を追加し、ホスト名を置き換えます。workers.dev とプレビューURLは無効のままにします。
+- 独自ドメインを使う場合のみ、同ファイルの最初のセクションより前に次の行を追加し、ホスト名を店舗管理のCloudflareゾーン内の専用ホスト名に置き換えます。
 
 ```toml
 routes = [{ pattern = "karte.example.test", custom_domain = true }]
