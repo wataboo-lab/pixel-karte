@@ -7,9 +7,12 @@
 | 旧項目 | 新しい扱い |
 |---|---|
 | 姓・名、姓カナ・名カナ | 表示用に name と正規化 kana に結合。分割値は移行前に専用列を追加して保持。結合名から分割を推測しない |
-| 性別・生年月日・郵便番号 | 段階1では収集しない。段階3で専用列を用意し保持の要否を店主が承認。未決定のまま取込・破棄しない |
+| 性別・生年月日・郵便番号 | gender・birth_date（YYYY-MM-DD）・postal_code（文字列） |
+| アレルギー | allergy は unknown（欠損・未確認）、none、has。allergy_note は has で必須。不明な値や内容不足は隔離 |
+| customerCode 等 | legacy_code に文字列で保持。先頭ゼロを残し、新規採番には使わない |
 | 電話・メール・住所・メモ | phone・email・address・memo。長さ超過は切り詰めず隔離 |
-| 登録日時・来店日時・コース・本文 | created_at・visited_at・course・memo。店舗の時差を確認してUTCに変換し、時差・時刻不明は隔離 |
+| 登録日時・来店日時・本文 | created_at・visited_at・memo。店舗の時差を確認してUTCに変換し、時差・時刻不明は隔離 |
+| コース・物販 | courses・retail_items は名称のJSON配列。配列優先、旧 course のみなら1件として扱う。新規保存時は course にも「 / 」で連結。course_price・retail_price はそれぞれ合計の非負整数（円）。未入力は NULL、0円は 0。候補は visit_options に独立保存 |
 | 旧UID・文書ID・旧番号 | 移行時に店舗内の専用対応表で原値と新idを保持。旧UID＋文書IDを一意にし再取込を防止 |
 | 画像・テンプレート | 段階2以降に実体とハッシュを照合し非公開R2へ。公開URLは移さない |
 | 課金情報・無料枠・開発元管理者 | 廃止。移行対象外 |

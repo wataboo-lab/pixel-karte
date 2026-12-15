@@ -126,3 +126,28 @@ test("離脱・ログアウト・別タブ通知で表示と入力を消す",asy
     for (const id of ["#fields","#detail","#list"]) assert.equal(t.get(id).children.length,0,event);
   }
 });
+
+test("顧客編集ではアレルギーありの場合だけ内容が必須",async()=>{
+  const {context,get}=await tab();
+  context.edit({name:"架空"},null);
+  const inputs=Object.fromEntries(get("#fields").children.map(x=>[x.children[0].name,x.children[0]]));
+  assert.equal(inputs.allergy.value,"unknown");
+  for (const value of ["has","none","unknown"]) {
+    inputs.allergy.value=value;
+    inputs.allergy.onchange();
+    assert.equal(inputs.allergy_note.required,value==="has");
+  }
+});
+
+test("来店編集で改行入り旧コースを保持し、複数物販・0円と空欄を送信",async()=>{
+  const {context,get,state}=await tab();
+  context.edit({id:1,version:1,visited_at:"2026-01-01T00:00:00Z",course:"旧\n施術"},1);
+  const inputs=Object.fromEntries(get("#fields").children.map(x=>[x.children[0].name,x.children[0]]));
+  inputs.retail_items.value="商品A\n商品B";
+  inputs.course_price.value="0";
+  await get("#editor").onsubmit();
+  assert.equal(state.saved.courses,undefined);
+  assert.deepEqual(state.saved.retail_items,["商品A","商品B"]);
+  assert.equal(state.saved.course_price,0);
+  assert.equal(state.saved.retail_price,null);
+});

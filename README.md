@@ -32,7 +32,7 @@ http://127.0.0.1:8787/ を開きます。ローカル状態は .wrangler/ に保
 | 未設定でAccess認証なし | 401 |
 
 1. オーナーで架空の顧客を登録し、フリガナを「テスト」にして「てすと」で検索します。来店を登録し、編集後も再読み込みで反映されるか確認します。
-2. スタッフに切り替え、同じ記録が見え、削除ボタンが出ないことを確認します。別タブから同じ版を編集すると後の保存は409になります。
+2. スタッフに切り替え、同じ記録が見え、顧客・来店の削除ボタンが出ないことを確認します。別タブから同じ版を編集すると後の保存は409になります。
 3. オーナーに戻して来店や顧客を削除します。確認ダイアログでカルテ番号・対象・来店件数を確認し、5分以内に承認すると再ログインなしで削除が確定します。非表示後の消去まで確認します。監査記録は以下で確認できます。
 
 ```sh
@@ -85,7 +85,7 @@ SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND subject='
 
 ## API
 
-共通接頭辞は `/api/v1` です。GET以外には同一オリジンの Origin と application/json の本文が必要です。PUTは全項目の置換で、省略した任意項目は空になります。PUTと削除確認には取得時の数値 version を含めます。本文は40,000バイトまでです。
+共通接頭辞は `/api/v1` です。GET以外には同一オリジンの Origin が必要です。候補削除以外の書込みと検索には application/json の本文を送ります。PUTで省略した0003の追加項目は旧クライアントとの互換のため保持します。従来の任意項目は省略すると空になります。PUTと削除確認には取得時の数値 version を含めます。本文は40,000バイトまでです。
 
 | メソッド | パス | 用途 |
 |---|---|---|
@@ -94,15 +94,17 @@ SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND subject='
 | GET | /deletions | オーナー限定の消去未完了一覧 |
 | POST | /deletions/:id/finish | オーナー限定の消去・再試行 |
 | GET | /me | 現在の職員 |
+| GET・POST | /visit-options | 店舗共有候補の一覧・追加（kind は course または retail、label は名称） |
+| DELETE | /visit-options/:id | 店舗共有候補の削除（全職員可、来店履歴は保持） |
 | GET・POST | /customers | 一覧・登録 |
-| POST | /customers/search | 本文の q で氏名・かな・電話・メール・番号を検索 |
+| POST | /customers/search | 本文の q で氏名・かな・電話・メール・番号・旧コード・アレルギー内容を検索 |
 | GET・PUT・DELETE | /customers/:id | 詳細・更新・削除 |
 | GET・POST | /customers/:id/visits | 履歴・登録 |
 | GET・PUT・DELETE | /customers/:id/visits/:visitId | 詳細・更新・削除 |
 | POST | /customers/:id/visits/draft | 入力検証後に下書きを返す。来店は保存しない |
 
-- 顧客は name が必須、kana、phone、email、address、memo が任意です。id は再利用しないカルテ番号です。
-- 来店は visited_at（時差付きISO日時）と course が必須、memo が任意です。UTCで保存し、UIでは端末の現地時刻を使います。
+- 顧客は name が必須、kana、gender、birth_date、postal_code、phone、email、address、legacy_code、memo が任意です。allergy は unknown（初期値）・none・has から選び、has の場合は allergy_note が必須です。id は再利用しないカルテ番号です。
+- 来店は visited_at（時差付きISO日時）のみ必須です。courses と retail_items は名称の配列（画面では1行1件）。旧 course のみでも登録できます。course_price と retail_price はそれぞれ合計額を整数の円で指定し、未入力は null、無料は 0 です。memo は任意です。UTCで保存し、UIでは端末の現地時刻を使います。
 - 一覧・検索は ?page=1 から20件ずつ items と more を返します。来店は新しい順です。
 - 更新と監査記録は同じD1バッチで確定します。閲覧・検索・下書き、削除権限の拒否や版競合も記録します。検索語・本文は記録しません。
 

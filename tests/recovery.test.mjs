@@ -43,3 +43,33 @@ test("暗号化・隔離復元、後発の親子削除、失効と採番、別�
   assert.equal(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='customers'").get().seq,10);
   db.close();
 });
+
+test("0003の顧客項目・来店・共有候補を隔離復元し、後発の候補削除を反映する",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"pixel-fields-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const path=name=>join(dir,name);
+  writeFileSync(path("key"),randomBytes(32),{mode:0o600});
+  function run(mode,...args) {
+    const result=spawnSync(process.execPath,["scripts/recovery.mjs",mode,path("key"),...args],{encoding:"utf8"});
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  }
+  const base=["0001_initial","0002_stage1","0003_fields"].map(name=>readFileSync("migrations/"+name+".sql","utf8")).join("\n")+`
+    UPDATE store_identity SET id='dummy';
+    INSERT INTO customers(name,kana,email,phone,address,memo,gender,birth_date,postal_code,legacy_code,allergy,allergy_note)
+      VALUES('架空','','','','','','女性','2000-01-01','000-0000','001','has','架空成分');
+    INSERT INTO visits(customer_id,visited_at,course,memo,courses,retail_items,course_price)
+      VALUES(1,'2026','架空','','["架空"]','["商品"]',0);
+    INSERT INTO visit_options(kind,label) VALUES('course','架空'),('retail','商品');`;
+  writeFileSync(path("old"),base);
+  writeFileSync(path("new"),base+"DELETE FROM visit_options WHERE id=1;");
+  run("backup",path("old"),path("old.log"),path("old.enc"));
+  const latest=run("backup",path("new"),path("new.log"),path("new.enc"));
+  assert.deepEqual(run("restore",path("old.enc"),path("new.log"),path("out"),latest.journal).counts,[1,1,0,0,1]);
+  const db=new DatabaseSync(path("out"));
+  assert.deepEqual(Object.values(db.prepare("SELECT legacy_code,allergy,allergy_note,gender,birth_date,postal_code FROM customers").get()),
+    ["001","has","架空成分","女性","2000-01-01","000-0000"]);
+  assert.deepEqual(Object.values(db.prepare("SELECT courses,retail_items,course_price,retail_price FROM visits").get()),['["架空"]','["商品"]',0,null]);
+  assert.equal(db.prepare("SELECT label FROM visit_options").get().label,"商品");
+  db.close();
+});

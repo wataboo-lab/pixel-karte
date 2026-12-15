@@ -171,18 +171,27 @@ async function show(id, n = 1) {
     return buttons;
   }
   detail.replaceChildren(el("small","カルテ No. "+id), row(el("h2",c.name),...actions(c,false)));
+  const has = c.allergy === "has";
+  const status = el("div","アレルギー　"+(allergies[c.allergy] || "未確認"),has ? "allergy warning":"allergy");
+  if (c.allergy_note) status.append(el("p",c.allergy_note));
+  detail.append(status);
   const dl = el("dl");
-  for (const [key,label] of customerFields.slice(1)) dl.append(el("dt",label),el("dd",c[key] || "—"));
+  for (const [key,label] of customerFields.slice(1)) if (!key.startsWith("allergy")) dl.append(el("dt",label),el("dd",c[key] || "—"));
   detail.append(dl,row(el("h2","来店履歴"),button("＋ 来店登録",()=>edit({},id),"primary")));
   if (!history.items.length) detail.append(el("p","来店記録はまだありません。"));
   else {
     const headings = el("div", "", "visit-headings");
-    for (const label of ["来店日時","施術メニュー","メモ","操作"]) headings.append(el("span",label));
+    for (const label of ["来店日時","コース・物販","メモ","操作"]) headings.append(el("span",label));
     detail.append(headings);
   }
   for (const v of history.items) {
     const entry = el("article");
-    entry.append(el("small",format(v.visited_at)),row(el("h3",v.course),...actions(v,true)),el("p",v.memo));
+    const lines = [];
+    for (const [label,items,amount] of [["コース",v.courses ?? [v.course],v.course_price],["物販",v.retail_items ?? [],v.retail_price]]) {
+      if (items.length || amount != null)
+        lines.push(label+"　"+items.join(" / ")+(amount == null ? "" : "　"+amount.toLocaleString("ja-JP")+"円"));
+    }
+    entry.append(el("small",format(v.visited_at)),row(el("h3",lines.join("\n") || "—"),...actions(v,true)),el("p",v.memo));
     detail.append(entry);
   }
   if (n > 1 || history.more) detail.append(pager(n,history.more,p=>show(id,p)));
@@ -190,24 +199,101 @@ async function show(id, n = 1) {
 }
 const format = value => new Date(value).toLocaleString("ja-JP",{dateStyle:"medium",timeStyle:"short"});
 const memo = ["memo","メモ",5000,"textarea"];
-const customerFields = [["name","氏名",100],["kana","フリガナ",100],["phone","電話",40,"tel"],
-  ["email","メール",254,"email"],["address","住所",300],memo];
-const visitFields = [["visited_at","来店日時（端末の現地時刻）",0,"datetime-local"],["course","コース",120],memo];
+const allergies = {unknown:"未確認",none:"なし",has:"あり"};
+const customerFields = [["name","氏名",100],["kana","フリガナ",100],
+  ["allergy","アレルギー",0,"select"],["allergy_note","アレルギー内容（ありの場合は必須）",2000,"textarea"],
+  ["gender","性別",40],["birth_date","生年月日",0,"date"],["phone","電話",40,"tel"],
+  ["email","メール",254,"email"],["postal_code","郵便番号",20],["address","住所",300],["legacy_code","旧コード",100],memo];
+const visitFields = [["visited_at","来店日時（端末の現地時刻）",0,"datetime-local"],
+  ["courses","コース",0,"textarea"],["course_price","コース料金（円）",0,"number"],
+  ["retail_items","物販",0,"textarea"],["retail_price","物販料金（円）",0,"number"],memo];
+const lines = value => value.split("\n").map(x=>x.trim()).filter(Boolean);
+
+function optionsFor(input, kind, title, items) {
+  const box = el("div","","choices");
+  const choices = el("div","","chips");
+  const manage = el("details");
+  const summary = el("summary",title+"候補の管理（店舗共有）");
+  const name = el("input");
+  name.placeholder = "新しい候補名";
+  name.setAttribute("aria-label",title+"候補名");
+  name.maxLength = 120;
+  const add = button("追加",async()=>{
+    const option = await api("/visit-options","POST",{kind,label:name.value});
+    items.push(option);
+    name.value = "";
+    render();
+  });
+  add.type = "button";
+  name.onkeydown = e => {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); add.click(); }
+  };
+  const list = el("div");
+  manage.append(summary,row(name,add),list);
+  box.append(choices,manage);
+  function render() {
+    choices.replaceChildren();
+    list.replaceChildren();
+    for (const item of items) {
+      const toggle = button(item.label,()=>{
+        const selected = lines(input.value);
+        input.value = (selected.includes(item.label) ? selected.filter(x=>x!==item.label) : [...selected,item.label]).join("\n");
+        sync();
+      });
+      toggle.type = "button";
+      choices.append(toggle);
+      const remove = button("削除",async()=>{
+        if (!confirm("店舗の候補から「"+item.label+"」を削除します。来店記録は残ります。")) return;
+        await api("/visit-options/"+item.id,"DELETE");
+        items = items.filter(x=>x.id!==item.id);
+        render();
+      },"danger");
+      remove.type = "button";
+      list.append(row(el("span",item.label),remove));
+    }
+    sync();
+  }
+  function sync() {
+    const selected = lines(input.value);
+    for (const b of choices.children) {
+      const on = selected.includes(b.textContent);
+      b.setAttribute("aria-pressed",String(on));
+    }
+  }
+  input.oninput = sync;
+  render();
+  return box;
+}
 function edit(record, parent) {
   $("dialog h2").textContent = (parent ? "来店記録" : "顧客情報") + (record.id ? "の編集" : "の登録");
   $("dialog p").textContent = "";
   $("#fields").replaceChildren();
   let originalMinute;
+  const inputs = {};
+  const groups = [];
   for (const [key,label,max,type] of parent ? visitFields : customerFields) {
-    const required = ["name","course","visited_at"].includes(key);
+    const required = ["name","visited_at"].includes(key);
     const wrapper = el("label", label+(required ? " *" : ""));
-    const input = el(type === "textarea" ? "textarea" : "input");
-    if (type === "textarea") input.rows = 4;
-    else input.type = type || "text";
+    const input = inputs[key] = el(["textarea","select"].includes(type) ? type : "input");
+    if (type === "textarea") input.rows = key === "memo" ? 4 : 2;
+    else if (type === "select") {
+      for (const [value,text] of Object.entries(allergies)) {
+        const option = el("option",text);
+        option.value = value;
+        input.append(option);
+      }
+    } else input.type = type || "text";
     input.name = key;
     input.required = required;
     if (max) input.maxLength = max;
-    input.value = record[key] || "";
+    input.value = record[key] ?? (key === "allergy" ? "unknown" : "");
+    if (type === "number") { input.min = 0; input.step = 1; input.inputMode = "numeric"; }
+    if (key === "courses" || key === "retail_items") {
+      const course = key === "courses";
+      input.value = (record[key] ?? (course && record.course ? [record.course] : [])).join("\n");
+      input.placeholder = "候補を選択、または1行に1件入力";
+      groups.push({input,kind:course ? "course":"retail",label,wrapper});
+    }
     if (key === "visited_at") {
       const d = record.id ? new Date(record[key]) : new Date();
       originalMinute = input.value = new Date(+d - d.getTimezoneOffset()*60000).toISOString().slice(0,16);
@@ -215,8 +301,28 @@ function edit(record, parent) {
     wrapper.append(input);
     $("#fields").append(wrapper);
   }
+  if (parent) {
+    run(async()=>{
+      const {items} = await api("/visit-options");
+      for (const {input,kind,label,wrapper} of groups) {
+        if (wrapper.isConnected) wrapper.after(optionsFor(input,kind,label,items.filter(item=>item.kind===kind)));
+      }
+    })();
+  } else {
+    inputs.allergy.onchange = () => { inputs.allergy_note.required = inputs.allergy.value === "has"; };
+    inputs.allergy.onchange();
+  }
   editor.onsubmit = run(async () => {
     const data = Object.fromEntries(new FormData(editor));
+    if (parent) {
+      for (const key of ["courses","retail_items"]) {
+        // 旧コースに改行が含まれていても、未編集なら元の1件を保持する。
+        const original = record[key] ?? (key === "courses" && record.course ? [record.course] : []);
+        if (record.id && data[key] === original.join("\n").replace(/\r\n?/g,"\n")) delete data[key];
+        else data[key] = lines(data[key]);
+      }
+      for (const key of ["course_price","retail_price"]) data[key] = data[key] === "" ? null : Number(data[key]);
+    }
     if (parent) data.visited_at = record.id && originalMinute === data.visited_at
       ? record.visited_at : new Date(data.visited_at).toISOString();
     const path = "/customers" + (parent ? "/"+parent+"/visits" : "");
@@ -236,6 +342,7 @@ function edit(record, parent) {
     } finally { save.disabled = false; }
   });
   dialog.showModal();
+  $("#fields").scrollTop = 0;
 }
 $("#search").onsubmit = run(() => { query = $("#search input").value; kanaOnly = $("#search [name=kana]").checked; return list(); });
 $("#new").onclick = () => edit({},null);

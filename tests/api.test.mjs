@@ -6,9 +6,9 @@ import { SignJWT, generateKeyPair, exportJWK } from "jose";
 import worker from "../src/index.ts";
 
 // D1の使用部分だけをメモリ上のSQLiteに接続する。外部通信・永続化なし。
-function fixture() {
+function fixture(latest=true) {
   const db = new DatabaseSync(":memory:");
-  for (const path of ["migrations/0001_initial.sql","migrations/0002_stage1.sql","tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
+  for (const path of ["migrations/0001_initial.sql","migrations/0002_stage1.sql", ...(latest ? ["migrations/0003_fields.sql"] : []),"tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
   const DB = {
     prepare(sql) {
       const statement = db.prepare(sql);
@@ -274,4 +274,50 @@ test("個別来店の削除は兄弟を残し、期限切れや別対象の確�
   await r("owner","/deletions/"+job.id+"/finish","POST",{});
   assert.equal((await r("staff",path+"/2")).id,second.id);
   assert.equal(db.prepare("SELECT count(*) n FROM visits").get().n,1);
+});
+
+test("旧DBへの追加移行と顧客項目、旧コード・アレルギー検索",async()=>{
+  const {db,request:r}=fixture(false);
+  db.exec(`INSERT INTO customers(name,kana,phone,email,address,memo) VALUES('架空','','','','','');
+    INSERT INTO visits(customer_id,visited_at,course,memo) VALUES(1,'2026-01-01T00:00:00Z','旧 / コース','');`);
+  db.exec(readFileSync("migrations/0003_fields.sql","utf8"));
+  const path="/customers/1";
+  assert.equal((await r("staff",path)).allergy,"unknown");
+  assert.deepEqual((await r("staff",path+"/visits")).items[0].courses,["旧 / コース"]);
+  const data={name:"架空",gender:"女性",birth_date:"2000-02-29",postal_code:"001-0000",legacy_code:"000A-42",allergy:"has",allergy_note:"架空成分",version:1};
+  for (const invalid of [{allergy:"other"},{allergy_note:" "},{birth_date:"2001-02-29"},{legacy_code:42}])
+    await r("staff",path,"PUT",{...data,...invalid},400);
+  await r("staff",path,"PUT",data);
+  const saved=await r("owner",path,"PUT",{name:"架空",version:2});
+  for (const key of Object.keys(data).filter(k=>k!=="version")) assert.equal(saved[key],data[key]);
+  for (const q of ["000a-42","架空成分"])
+    assert.deepEqual((await r("staff","/customers/search","POST",{q})).items.map(c=>c.id),[1]);
+  assert.equal((await r("staff","/customers","POST",{name:"架空",allergy:"none"},201)).id,2);
+});
+
+test("候補は店舗共有、来店は独立保存、未入力と0円・旧形式の区別",async()=>{
+  const {db,request:r}=fixture();
+  const options="/visit-options", data={kind:"course",label:"架空施術"};
+  await r("",options,"GET",undefined,401);
+  await r("inactive",options,"POST",data,403);
+  await r("staff",options,"POST",{...data,kind:"other"},400);
+  const option=await r("staff",options,"POST",data,201);
+  await r("staff",options,"POST",data,409);
+  await r("owner",options,"POST",{kind:"retail",label:"架空商品"},201);
+  assert.equal((await r("owner",options)).items.length,2);
+  await r("staff","/customers","POST",{name:"架空"},201);
+  const path="/customers/1/visits", visited_at="2026-01-01T00:00:00Z";
+  const empty=await r("staff",path,"POST",{visited_at},201);
+  assert.equal(empty.course_price,null);
+  assert.deepEqual(empty.courses,[]);
+  const fields={visited_at,courses:[data.label,"自由"],retail_items:["架空商品","別商品"],course_price:0,retail_price:1234};
+  for (const invalid of [{course_price:-1},{retail_price:1.5},{courses:[" "]},{retail_items:"不正"}])
+    await r("staff",path,"POST",{...fields,...invalid},400);
+  const v=await r("staff",path,"POST",fields,201);
+  assert.equal(v.course,"架空施術 / 自由");
+  await r("staff",options+"/"+option.id,"DELETE");
+  assert.equal((await r("owner",options)).items.length,1);
+  const saved=await r("staff",path+"/"+v.id,"PUT",{visited_at,course:v.course,version:1});
+  for (const key of ["courses","course_price","retail_items","retail_price"]) assert.deepEqual(saved[key],fields[key]);
+  assert.equal(db.prepare("SELECT count(*) n FROM audit_events WHERE target_type='visit_options' AND action='delete' AND result='ok' AND target_id=?").get(option.id).n,1);
 });

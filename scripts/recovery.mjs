@@ -24,18 +24,28 @@ function open(key,kind,data) {
   cipher.setAuthTag(data.subarray(-16));
   return Buffer.concat([cipher.update(data.subarray(12,-16)),cipher.final()]);
 }
+function hasOptions(db) {
+  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_options'").get();
+}
 function ledger(db) {
   const stores=db.prepare("SELECT id FROM store_identity").all();
   check(stores.length===1);
   const deleted=db.prepare(`SELECT customer_id,coalesce(visit_id,0) visit_id FROM deletion_jobs
     UNION SELECT customer_id,visit_id FROM restored_deletions`).all();
-  const seq=db.prepare("SELECT name,seq FROM sqlite_sequence WHERE name IN ('customers','visits','staff','deletion_jobs')").all();
-  return {store:stores[0].id,deleted,seq};
+  const seq=db.prepare("SELECT name,seq FROM sqlite_sequence WHERE name IN ('customers','visits','staff','deletion_jobs','visit_options')").all();
+  const options=hasOptions(db) ? db.prepare("SELECT id FROM visit_options").all().map(row=>row.id) : undefined;
+  return {store:stores[0].id,deleted,seq,options};
 }
 function verify(db) {
   check(db.prepare("PRAGMA integrity_check").get().integrity_check==="ok");
   check(!db.prepare("PRAGMA foreign_key_check").get());
-  return ["customers","visits","staff","audit_events"].map(t=>db.prepare("SELECT count(*) n FROM "+t).get().n);
+  const tables=["customers","visits","staff","audit_events"];
+  if (hasOptions(db)) {
+    db.prepare("SELECT gender,birth_date,postal_code,legacy_code,allergy,allergy_note FROM customers LIMIT 0").all();
+    db.prepare("SELECT courses,course_price,retail_items,retail_price FROM visits LIMIT 0").all();
+    tables.push("visit_options");
+  }
+  return tables.map(t=>db.prepare("SELECT count(*) n FROM "+t).get().n);
 }
 function replay(db,current) {
   const old=ledger(db);
@@ -43,6 +53,12 @@ function replay(db,current) {
   const keys=new Set(current.deleted.map(x=>x.customer_id+"/"+x.visit_id));
   check(old.deleted.every(x=>keys.has(x.customer_id+"/"+x.visit_id)));
   db.exec("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; BEGIN; DELETE FROM deletion_checks; UPDATE staff SET active=0;");
+  if (old.options) {
+    check(Array.isArray(current.options));
+    const retained=new Set(current.options);
+    const remove=db.prepare("DELETE FROM visit_options WHERE id=?");
+    for (const id of old.options) if (!retained.has(id)) remove.run(id);
+  }
   for (const {customer_id:c,visit_id:v} of current.deleted) {
     db.prepare("INSERT OR IGNORE INTO restored_deletions VALUES(?,?)").run(c,v);
     if (v) {

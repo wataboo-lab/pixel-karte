@@ -21,16 +21,53 @@ function kana(value: string) {
   return value.normalize("NFKC").replace(/\s/g, "").replace(/[ぁ-ゖ]/g,
     c => String.fromCharCode(c.charCodeAt(0) + 96));
 }
-function visit(data: Body) {
+function price(value: unknown) {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    fail(400,"料金は0以上の整数で入力してください。");
+  return value;
+}
+function itemName(label: unknown) {
+  const name = field({label},"label",120,true);
+  if (/[\r\n]/.test(name)) fail(400,"名称は1件ずつ指定してください。");
+  return name;
+}
+function names(value: unknown) {
+  if (!Array.isArray(value)) fail(400,"項目を配列で指定してください。");
+  return value.map(itemName);
+}
+function readVisit(row: Body) {
+  return { ...row, courses: row.courses == null ? (row.course ? [row.course] : []) : JSON.parse(String(row.courses)),
+    retail_items: JSON.parse(String(row.retail_items)) };
+}
+function visit(data: Body, previous?: Body) {
   const time = field(data, "visited_at", 32, true);
   const date = new Date(time);
   if (!/^\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{3})?)?(Z|[+-]\d\d:\d\d)$/.test(time)
     || !Number.isFinite(+date) || new Date(time.slice(0,10)).toISOString().slice(0,10) !== time.slice(0,10))
     fail(400, "来店日時には正しい日付と時差が必要です。");
-  return { visited_at: date.toISOString(), course: field(data,"course",120,true), memo: field(data,"memo",5000) };
+  const old = previous && readVisit(previous);
+  const courses = data.courses !== undefined ? names(data.courses)
+    : old && (data.course === undefined || data.course === previous?.course) ? old.courses
+    : [field(data,"course",120)].filter(Boolean);
+  return { visited_at: date.toISOString(), course: courses.join(" / "), courses: JSON.stringify(courses),
+    retail_items: JSON.stringify(data.retail_items === undefined ? old?.retail_items ?? [] : names(data.retail_items)),
+    course_price: price(data.course_price === undefined ? previous?.course_price : data.course_price),
+    retail_price: price(data.retail_price === undefined ? previous?.retail_price : data.retail_price),
+    memo: field(data,"memo",5000) };
 }
-function customer(data: Body) {
+function customer(data: Body, previous?: Body) {
+  const extra = { ...previous, ...data };
+  const allergy = extra.allergy === undefined ? "unknown" : field(extra,"allergy",7);
+  const allergy_note = field(extra,"allergy_note",2000);
+  if (!["unknown","none","has"].includes(allergy) || (allergy === "has" && !allergy_note))
+    fail(400,"アレルギーの有無を確認し、ありの場合は内容を入力してください。");
+  const birth_date = field(extra,"birth_date",10);
+  if (birth_date && (!/^\d{4}-\d\d-\d\d$/.test(birth_date) || !Number.isFinite(Date.parse(birth_date))
+    || new Date(birth_date).toISOString().slice(0,10) !== birth_date)) fail(400,"生年月日を確認してください。");
   return { name: field(data,"name",100,true), kana: kana(field(data,"kana",100)),
+    gender: field(extra,"gender",40), birth_date, postal_code: field(extra,"postal_code",20),
+    legacy_code: field(extra,"legacy_code",100), allergy, allergy_note,
     phone: field(data,"phone",40), email: field(data,"email",254),
     address: field(data,"address",300), memo: field(data,"memo",5000) };
 }
@@ -66,6 +103,29 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity) {
   if (method === "GET" && path === "/me") return json(user);
 
   const sql = (s: string, ...args: unknown[]) => db.prepare(s).bind(...args);
+  const option = /^\/visit-options(?:\/([1-9]\d*))?$/.exec(path);
+  if (option) {
+    const id = option[1] ? positive(Number(option[1])) : null;
+    if (!id && method === "GET") {
+      const [list] = await db.batch([
+        sql("SELECT id,kind,label FROM visit_options ORDER BY id"),
+        sql("INSERT INTO audit_events(actor_id,action,target_type,result) VALUES(?,'list','visit_options','ok')",user.id)
+      ]);
+      return json({items:list.results});
+    }
+    if (id ? method !== "DELETE" : method !== "POST") fail(405,"操作が不正です。");
+    const data = id ? {} : await body(req);
+    if (!id && data.kind !== "course" && data.kind !== "retail") fail(400,"候補の種類が不正です。");
+    const mutation = id ? sql("DELETE FROM visit_options WHERE id=? RETURNING id",id)
+      : sql("INSERT INTO visit_options(kind,label) VALUES(?,?) ON CONFLICT(kind,label) DO NOTHING RETURNING *",
+        data.kind,itemName(data.label));
+    const [result] = await db.batch([mutation,
+      sql(`INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
+        VALUES(?,?,'visit_options',CASE changes() WHEN 0 THEN ? ELSE coalesce(?,last_insert_rowid()) END,
+        CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`,user.id,id ? "delete":"create",id,id)]);
+    if (!result.results.length) fail(409,id ? "候補は削除済みです。" : "同じ候補が登録されています。");
+    return json(result.results[0],{status:id ? 200:201});
+  }
   const job = /^\/deletions\/([1-9]\d*)\/finish$/.exec(path);
   if (job || path === "/deletions" || path === "/staff") {
     if (user.role !== "owner") fail(403,"オーナー専用です。");
@@ -127,13 +187,13 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity) {
     if (method !== "POST") fail(405,"POSTを使用してください。");
     const fields = visit(await body(req));
     await audit("draft","ok");
-    return json({ customer_id: parent, draft: fields, saved: false });
+    return json({ customer_id: parent, draft: readVisit(fields), saved: false });
   }
   if (method === "GET" && id) {
     const row = await sql(`SELECT * FROM visible_${table} WHERE ${scope}`,...ids).first();
     if (!row) fail(404,"対象が見つかりません。");
     await audit("read","ok");
-    return json(row);
+    return json(child ? readVisit(row) : row);
   }
   if (method === "GET" || search) {
     const page = positive(Number(url.searchParams.get("page") ?? 1));
@@ -150,17 +210,19 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity) {
         WHERE kana>=? AND kana<? ORDER BY kana,id LIMIT 21 OFFSET ?`,prefix,upper,offset)
       : sql(`SELECT id,name,kana,phone FROM visible_customers
         WHERE ?='' OR instr(name,?) OR (?<>'' AND instr(kana,?)) OR instr(phone,?)
-        OR instr(lower(email),lower(?)) OR id=?
-        ORDER BY id DESC LIMIT 21 OFFSET ?`,q,q,kana(q),kana(q),q,q,q,offset);
+        OR instr(lower(email),lower(?)) OR id=? OR instr(lower(legacy_code),lower(?)) OR instr(lower(allergy_note),lower(?))
+        ORDER BY id DESC LIMIT 21 OFFSET ?`,q,q,prefix,prefix,q,q,q,q,q,offset);
     const { results } = await query.all();
     await audit(search ? "search" : "list","ok");
-    return json({ items: results.slice(0,20), more: results.length>20 });
+    return json({ items: child ? results.slice(0,20).map(readVisit) : results.slice(0,20), more: results.length>20 });
   }
 
   const create = method === "POST" && !id;
   if (!create && !(id && method === "PUT")) fail(405,"操作が不正です。");
   const data = await body(req);
-  const fields = child ? { customer_id: parent, ...visit(data) } : customer(data);
+  // 旧クライアントが送らない新項目を保持。更新時の版照合はSQLでも行う。
+  const previous = create ? undefined : await sql(`SELECT * FROM visible_${table} WHERE ${scope}`,...ids).first() ?? undefined;
+  const fields = child ? { customer_id: parent, ...visit(data,previous) } : customer(data,previous);
   const columns = Object.keys(fields);
   const mutation = create
     ? sql(`INSERT INTO ${table}(${columns}) SELECT ${columns.map(()=>"?")}
@@ -173,9 +235,9 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity) {
   const log = sql(`INSERT INTO audit_events(actor_id,action,target_type,target_id,customer_id,result)
     VALUES(?,?,?,CASE changes() WHEN 0 THEN ? ELSE coalesce(?,last_insert_rowid()) END,?,CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`,
     user.id,create ? "create" : "update",table,id,id,child ? parent : null);
-  const [result] = await db.batch([mutation,log]);
+  const [result] = await db.batch<Body>([mutation,log]);
   if (!result.results.length) fail(409,"他の職員が更新または削除しました。再読み込みしてください。");
-  return json(result.results[0], { status: create ? 201 : 200 });
+  return json(child ? readVisit(result.results[0]) : result.results[0], { status: create ? 201 : 200 });
 }
 
 async function handle(req: Request, env: Env) {
@@ -194,7 +256,7 @@ async function handle(req: Request, env: Env) {
       const status = e instanceof Response ? e.status : 500;
       if (status !== 409) {
         const area = path === "/api/v1/staff" ? "staff" : path.startsWith("/api/v1/deletions") ? "deletion_jobs"
-          : path.includes("/visits") ? "visits" : "customers";
+          : path.startsWith("/api/v1/visit-options") ? "visit_options" : path.includes("/visits") ? "visits" : "customers";
         const op = ["GET","POST","PUT","DELETE"].includes(req.method) ? req.method : "other";
         const target = /^\/api\/v1\/customers\/([1-9]\d*)(?:\/visits(?:\/([1-9]\d*))?)?(?:\/delete-preview)?$/.exec(path);
         const safeId = (part?: string) => Number.isSafeInteger(Number(part)) ? Number(part) : null;

@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 const mf=await getPlatformProxy({persist:false});
 try {
   const db=mf.env.DB;
-  for (const name of ["0001_initial","0002_stage1"]) {
+  for (const name of ["0001_initial","0002_stage1","0003_fields"]) {
     const sql=readFileSync("migrations/"+name+".sql","utf8").replace(/^--.*$/gm,"");
     for (const statement of sql.split(/;\s*\n(?=CREATE|ALTER|INSERT|UPDATE|$)/).map(x=>x.trim()).filter(Boolean))
       await db.prepare(statement).run();

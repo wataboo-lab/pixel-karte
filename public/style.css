@@ -145,7 +145,7 @@ dl + .row { border-top: 1px solid var(--line); padding-top: 2.1vw; margin-bottom
 /* 来店履歴 */
 .visit-headings, article {
   display: grid;
-  grid-template-columns: 24% 30% 1fr max(112px, 16%);
+  grid-template-columns: 22% 41% minmax(0, 1fr) max(112px, 14%);
   align-items: center;
   border-bottom: 1px solid var(--line);
   padding: .28em 0;
@@ -154,6 +154,7 @@ dl + .row { border-top: 1px solid var(--line); padding-top: 2.1vw; margin-bottom
 .visit-headings { color: var(--muted); font-size: var(--label); padding-block: .48em }
 .visit-headings span:last-child { text-align: right; padding-right: .4em }
 article .row { display: contents }
+article h3 { font-size: .86em }
 article small { color: inherit; font-size: .86em }
 article p { grid-column: 3; grid-row: 1; font-size: .85em; color: var(--muted) }
 article button {
@@ -193,7 +194,26 @@ dialog h2 { font-size: 23px }
   .visit-headings { display: none }
   article { grid-template-columns: 1fr auto auto; gap: 4px; padding-block: 12px }
   article small, article h3, article p { grid-column: 1 / -1; grid-row: auto }
-  article h3 { font-weight: 600 }
+  article h3 { font-size: inherit; font-weight: 600 }
   article button { grid-area: 4 / 3; border-color: var(--line) }
   article button:not(:last-child) { grid-column: 2 }
+}
+
+.allergy { margin-top: 16px; white-space: pre-wrap }
+.warning { padding: .5em .8em; border: 2px solid; border-left-width: 8px; font-weight: 700 }
+.warning p { font-weight: 500 }
+select { display: block; width: 100%; min-height: 44px; margin-top: 5px; padding: 0 10px; font-size: 16px; color: var(--ink); background: white; border: 1px solid #adafb4; border-radius: 6px }
+.chips { display: flex; flex-wrap: wrap; gap: 6px }
+.chips button { max-width: 100%; overflow-wrap: anywhere }
+.chips [aria-pressed=true] { background: var(--ink); color: white }
+.chips [aria-pressed=true]::before { content: "✓ " }
+summary { cursor: pointer; min-height: 44px; padding: 10px 0; font-size: 15px }
+#editor details .row { margin: 0 0 6px }
+details input, details span { flex: 1 }
+details { border-bottom: 1px solid var(--line) }
+#editor { display: flex; flex-direction: column; max-height: calc(92dvh - 52px) }
+#fields { overflow: auto; padding: 0 5px; margin-inline: -5px }
+#editor > .row { margin-top: 0; padding-top: 12px; border-top: 1px solid var(--line) }
+@media (max-width: 390px) {
+  #editor button { padding-inline: .55em }
 }
