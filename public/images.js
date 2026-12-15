@@ -37,11 +37,20 @@ export function imageTools({el,row,button,run,api,owner,format}) {
     modal.close();
     modal.replaceChildren();
   };
-  modal.oncancel=e=>{ if (saving) e.preventDefault(); else close(); };
+  modal.oncancel=e=>{
+    e.preventDefault();
+    if (saving) return;
+    const exit=modal.querySelector(".drawing.expanded .expand");
+    if (exit) exit.click();
+    else close();
+  };
   function open(title,...content) {
+    show(row(el("h2",title),button("閉じる",close)),error,...content);
+  }
+  function show(...content) {
     if (!modal.isConnected) return;
     error.textContent="";
-    modal.replaceChildren(row(el("h2",title),button("閉じる",close)),error,...content);
+    modal.replaceChildren(...content);
     if (!modal.open) modal.showModal();
     modal.scrollTop=0;
   }
@@ -182,11 +191,42 @@ export function imageTools({el,row,button,run,api,owner,format}) {
       await change(()=>api("/images?"+query,"POST",blob),refresh);
     },"primary");
     save.disabled=undo.disabled=forward.disabled=clear.disabled=true;
-    open(photo?"写真に注釈":"手書きメモ",row(color,el("small","太さ"),width),pad,row(undo,forward,clear,save));
+    // A dialog itself cannot enter fullscreen. Keep all controls inside its child.
+    const drawing=el("div","","drawing");
+    function expand(on) {
+      drawing.classList.toggle("expanded",on);
+      toggle.textContent=on?"全画面終了":"全画面";
+    }
+    const toggle=button("全画面",async()=>{
+      if (document.fullscreenElement===drawing) {
+        await document.exitFullscreen();
+      } else if (drawing.classList.contains("expanded")) {
+        expand(false);
+      } else {
+        try {
+          await drawing.requestFullscreen();
+        } catch {
+          // Element fullscreen may be unavailable or denied (e.g. iPhone Safari).
+          expand(true);
+        }
+      }
+    },"expand");
+    drawing.onfullscreenchange=()=>expand(document.fullscreenElement===drawing);
+    const tools=row(color,el("small","太さ"),width);
+    tools.classList.add("pens");
+    const actions=row(undo,forward,clear,save);
+    actions.classList.add("drawing-actions");
+    drawing.append(row(el("h2",photo?"写真に注釈":"手書きメモ"),toggle,button("閉じる",close)),
+      error,tools,pad,actions);
+    show(drawing);
     const [background,prior]=await Promise.all([load(photo || template),load(existing)]);
     if (!pad.isConnected) return;
-    if (photo) pad.append(background);
-    pad.append(canvas);
+    // Scale one shared box. Resizing the bitmap would erase the strokes.
+    const surface=el("div","","surface");
+    surface.style.setProperty("--ratio",canvas.width/canvas.height);
+    if (photo) surface.append(background);
+    surface.append(canvas);
+    pad.append(surface);
     function reset() {
       ctx.clearRect(0,0,canvas.width,canvas.height);
       if (!photo) {
