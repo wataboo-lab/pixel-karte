@@ -35,6 +35,10 @@
     <button class="primary">追加する</button>
     <p role="status"></p>
   </form>
+  <h2>スタッフに渡すログイン用URL</h2>
+  <p>追加したスタッフにこのURLを送ってください。登録したメールアドレスを入れるとログインコードが届きます。</p>
+  <div class="row"><input id="login-url" readonly aria-label="ログイン用URL"><button id="copy-login-url" type="button">コピー</button></div>
+  <p role="status" id="copy-status"></p>
   <h2>職員一覧</h2>
   <div id="staff-list"></div>
 </div>
