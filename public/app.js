@@ -175,6 +175,11 @@ async function show(id, n = 1) {
   for (const [key,label] of customerFields.slice(1)) dl.append(el("dt",label),el("dd",c[key] || "—"));
   detail.append(dl,row(el("h2","来店履歴"),button("＋ 来店登録",()=>edit({},id),"primary")));
   if (!history.items.length) detail.append(el("p","来店記録はまだありません。"));
+  else {
+    const headings = el("div", "", "visit-headings");
+    for (const label of ["来店日時","施術メニュー","メモ","操作"]) headings.append(el("span",label));
+    detail.append(headings);
+  }
   for (const v of history.items) {
     const entry = el("article");
     entry.append(el("small",format(v.visited_at)),row(el("h3",v.course),...actions(v,true)),el("p",v.memo));
