@@ -20,6 +20,7 @@ test("暗号化・隔離復元、後発の親子削除、失効と採番、別�
   const base=["migrations/0001_initial.sql","migrations/0002_stage1.sql","tests/staff.sql"]
     .map(p=>readFileSync(p,"utf8")).join("\n")+`
     UPDATE store_identity SET id='dummy';
+    INSERT INTO staff(email,role,display_name,issuer) VALUES('invite@example.test','owner','架空 招待','local');
     INSERT INTO customers(name,kana,email,phone,address,memo) VALUES('架空','','','','',''),('架空','','','','','');
     INSERT INTO visits(customer_id,visited_at,course,memo) VALUES(1,'2026','架空',''),(2,'2026','架空','');`;
   function backup(name,sql) {
@@ -40,6 +41,7 @@ test("暗号化・隔離復元、後発の親子削除、失効と採番、別�
   const db=new DatabaseSync(path("out.sqlite"));
   assert.equal(db.prepare("SELECT id FROM visible_customers").get().id,2);
   assert.equal(db.prepare("SELECT count(*) n FROM staff WHERE active=1").get().n,0);
+  assert.equal(db.prepare("SELECT count(*) n FROM staff WHERE subject IS NULL AND active=0").get().n,1);
   assert.equal(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='customers'").get().seq,10);
   db.close();
 });

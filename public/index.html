@@ -23,6 +23,19 @@
 </header>
 <p role="alert" id="error"></p>
 <div id="pending"></div>
+<div id="staff-admin" hidden>
+  <div class="row"><h1>職員管理</h1><button id="staff-back">顧客一覧に戻る</button></div>
+  <form id="invite" autocomplete="off">
+    <h2>職員を追加</h2>
+    <label>名前<input name="display_name" maxlength="100" required></label>
+    <label>メールアドレス<input name="email" type="email" maxlength="254" required></label>
+    <label>役割<select name="role"><option value="staff">スタッフ</option><option value="owner">オーナー</option></select></label>
+    <button class="primary">追加する</button>
+    <p role="status"></p>
+  </form>
+  <h2>職員一覧</h2>
+  <div id="staff-list"></div>
+</div>
 <main>
   <aside>
     <div class="row"><h1>顧客一覧</h1><button id="new">＋ 顧客登録</button></div>

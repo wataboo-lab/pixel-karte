@@ -105,6 +105,63 @@ document.addEventListener("visibilitychange",()=>{
 window.addEventListener("pagehide",()=>lock());
 setInterval(verify,60000);
 
+function staffAdmin() {
+  const panel = $("#staff-admin"), form = $("#invite"), roster = $("#staff-list");
+  const notice = $("#invite p");
+  const entry = button("職員管理",async()=>{
+    await refresh();
+    notice.textContent = "";
+    $("main").hidden = $("#pending").hidden = entry.hidden = true;
+    panel.hidden = false;
+    window.scrollTo(0,0);
+  });
+  $(".account").append(entry);
+  $("#staff-back").onclick = () => {
+    panel.hidden = true;
+    $("main").hidden = $("#pending").hidden = entry.hidden = false;
+    roster.replaceChildren();
+    form.reset();
+    window.scrollTo(0,0);
+  };
+  async function refresh() {
+    const members = await api("/staff");
+    roster.replaceChildren(...members.map(member=>{
+      const {id,display_name,email,role,active,invited} = member;
+      const card = el("div","","staff-member");
+      const name = el("b",display_name + (id===actor ? "（自分）" : ""));
+      const state = !active ? "無効" : invited ? "招待中" : "有効";
+      card.append(row(name,el("small",role==="owner" ? "オーナー" : "スタッフ"),
+        el("span",state,"staff-state")),el("small",email));
+      if (id===actor) return card;
+      function control(label,action,detail="") {
+        return button(label,async()=>{
+          if (!confirm(display_name+"（"+email+"）を"+label+"しますか？"+detail)) return;
+          await api("/staff","POST",{id,action});
+          await refresh();
+        });
+      }
+      const controls = row(active ? control("無効化","disable") : control("再有効化","enable"),
+        role==="owner" ? control("スタッフに変更","demote") : control("オーナーに変更","promote","\n職員管理と削除が可能になります。"));
+      if (!invited) controls.append(control("紐付け解除","unlink","\n旧セッションの失効を確認してください。次の有効なログインで再び紐付きます。"));
+      card.append(controls);
+      return card;
+    }));
+  }
+  form.onsubmit = run(async()=>{
+    const data = Object.fromEntries(new FormData(form));
+    if (data.role==="owner" && !confirm("職員管理と削除ができるオーナーとして追加しますか？")) return;
+    const submit = $("#invite button");
+    submit.disabled = true;
+    notice.textContent = "";
+    try {
+      await api("/staff","POST",data);
+      form.reset();
+      notice.textContent = "追加しました。Cloudflare Accessの許可リストにもこのメールを追加してください。\n"+data.email;
+      await refresh();
+    } finally { submit.disabled = false; }
+  });
+}
+
 async function pending() {
   const jobs = await api("/deletions");
   const box = $("#pending");
@@ -383,5 +440,5 @@ run(async () => {
   }
   $("#user").textContent = me.display_name + (owner ? "（オーナー）" : "");
   await list();
-  if (owner) await pending();
+  if (owner) { staffAdmin(); await pending(); }
 })();

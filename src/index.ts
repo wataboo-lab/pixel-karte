@@ -137,24 +137,58 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity, bu
     }
     if (path === "/deletions" && method === "GET")
       return json((await sql("SELECT id,customer_id,visit_id,affected FROM deletion_jobs WHERE completed_at IS NULL ORDER BY id LIMIT 50").all()).results);
+    if (path === "/staff" && method === "GET") {
+      const [rows] = await db.batch<Body>([
+        sql("SELECT id,display_name,email,role,active,subject IS NULL AS invited FROM staff ORDER BY id"),
+        sql("INSERT INTO audit_events(actor_id,action,target_type,result) VALUES(?,'list','staff','ok')",user.id)
+      ]);
+      return json(rows.results.map(row=>({...row,active:!!row.active,invited:!!row.invited})));
+    }
     if (path === "/staff" && method === "POST") {
       const data = await body(req);
-      const role = field(data,"role",5,true);
-      if (!["owner","staff"].includes(role) || typeof data.active !== "boolean") fail(400,"職員設定が不正です。");
       const id = data.id === undefined ? null : positive(data.id);
       if (id === user.id) fail(403,"本人の変更は別のオーナーが行います。");
-      const values = [field(data,"email",254,true).toLowerCase(),field(data,"display_name",100,true),
-        auth.issuer,field(data,"subject",255,true),role,Number(data.active)];
-      const guard = "EXISTS (SELECT 1 FROM staff WHERE id=? AND role='owner' AND active=1 AND issuer=? AND subject=?)";
-      const args = [user.id,auth.issuer,auth.subject];
+      // 更新と同じ文で、対象とは別の有効な紐付け済みオーナーが残ることを保証する。
+      const guard = "EXISTS (SELECT 1 FROM staff WHERE id=? AND role='owner' AND active=1 AND issuer=? AND subject=? AND email=?)";
+      const args = [user.id,auth.issuer,auth.subject,auth.email];
+      let change: D1PreparedStatement, action: string;
+      if (data.action !== undefined) {
+        const actions = new Map([
+          ["enable","active=1"],["disable","active=0"],["promote","role='owner'"],
+          ["demote","role='staff'"],["unlink","subject=NULL,issuer=?"]
+        ]);
+        action = field(data,"action",10,true);
+        const assignment = actions.get(action);
+        if (!id || !assignment) fail(400,"職員操作が不正です。");
+        change = sql(`UPDATE staff SET ${assignment} WHERE id=? AND ${guard} RETURNING id`,
+          ...(action==="unlink" ? [auth.issuer] : []),id,...args);
+      } else {
+        const role = field(data,"role",5,true);
+        const active = !id && data.active === undefined ? true : data.active;
+        if (!["owner","staff"].includes(role) || typeof active !== "boolean") fail(400,"職員設定が不正です。");
+        const email = field(data,"email",254,true).toLowerCase();
+        const [local,domain,...extra] = email.split("@");
+        if (extra.length || !domain?.includes(".") || local.length>64 ||
+            !/^[a-z0-9!#$%&'*+/=?^_\x60{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_\x60{|}~-]+)*$/.test(local) ||
+            domain.split(".").some(label=>!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
+          fail(400,"メールアドレスを確認してください。");
+        const subject = data.subject === undefined ? null : field(data,"subject",255,true);
+        const values = [email,field(data,"display_name",100,true),role,Number(active)];
+        action = (id ? "change_" : "register_")+role+(active ? "_active":"_inactive");
+        change = id
+          ? sql(`UPDATE OR IGNORE staff SET email=?,display_name=?,role=?,active=?,
+              issuer=CASE WHEN ? IS NULL THEN issuer ELSE ? END,subject=coalesce(?,subject)
+              WHERE id=? AND ${guard} RETURNING id`,...values,subject,auth.issuer,subject,id,...args)
+          : sql(`INSERT OR IGNORE INTO staff(email,display_name,role,active,issuer,subject)
+              SELECT ?,?,?,?,?,? WHERE ${guard} RETURNING id`,...values,auth.issuer,subject,...args);
+      }
       const [result] = await db.batch([
-        id ? sql(`UPDATE staff SET email=?,display_name=?,issuer=?,subject=?,role=?,active=? WHERE id=? AND ${guard} RETURNING id`,...values,id,...args)
-          : sql(`INSERT INTO staff(email,display_name,issuer,subject,role,active) SELECT ?,?,?,?,?,? WHERE ${guard} RETURNING id`,...values,...args),
+        change,
         sql(`INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
-          VALUES(?,?,'staff',coalesce(?,last_insert_rowid()),CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`,
-          user.id,(id ? "change_" : "register_")+role+(data.active ? "_active":"_inactive"),id)
+          VALUES(?,?,'staff',CASE WHEN changes()=1 THEN coalesce(?,last_insert_rowid()) ELSE ? END,
+          CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`, user.id,action,id,id)
       ]);
-      if (!result.results.length) fail(409,"職員台帳を再確認してください。");
+      if (!result.results.length) fail(409,"メールアドレスの重複または職員台帳の変更を確認してください。");
       return json(result.results[0]);
     }
     fail(405,"操作が不正です。");
@@ -246,8 +280,21 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity, bu
 async function handle(req: Request, env: Env) {
   const auth = await identity(req, env);
   if (!auth) fail(401,"認証が必要です。");
-  const user = await env.DB.prepare("SELECT id,display_name,role FROM staff WHERE email=? AND issuer=? AND subject=? AND active=1")
-    .bind(auth.email,auth.issuer,auth.subject).first<Staff>();
+  const lookup = env.DB.prepare("SELECT id,display_name,role FROM staff WHERE email=? AND issuer=? AND subject=? AND active=1")
+    .bind(auth.email,auth.issuer,auth.subject);
+  let user = await lookup.first<Staff>();
+  if (!user) {
+    // 並行する初回リクエストでも、実際に紐付けた1件だけを記録する。
+    const [, , current] = await env.DB.batch<Staff>([
+      env.DB.prepare("UPDATE OR IGNORE staff SET subject=? WHERE issuer=? AND email=? AND active=1 AND subject IS NULL")
+        .bind(auth.subject,auth.issuer,auth.email),
+      env.DB.prepare(`INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
+        SELECT id,'bind_subject','staff',id,'ok' FROM staff WHERE changes()=1 AND issuer=? AND subject=? AND email=?`)
+        .bind(auth.issuer,auth.subject,auth.email),
+      lookup
+    ]);
+    user = current.results[0];
+  }
   if (!user) {
     await env.DB.prepare("INSERT INTO access_events(action,result) VALUES(?,?)").bind("staff_lookup","denied").run();
     fail(403,"職員台帳の登録を確認してください。");

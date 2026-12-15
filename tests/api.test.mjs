@@ -475,3 +475,79 @@ test("並行保存で最後の写真枠を取り合っても5枚までで実体�
   assert.equal(visit.images.length,5);
   assert.ok(visit.images.every(i=>!("object_key" in i)));
 });
+
+test("招待は同じ発行元・メールの初回のみ紐付き、解除までは別主体を拒否",async t=>{
+  const {db,DB,request:r}=fixture();
+  const issuer="https://invite-test.cloudflareaccess.com";
+  const email="invite@example.test";
+  const {id}=await r("owner","/staff","POST",{display_name:"架空 新人",email,role:"staff"});
+  const roster=await r("owner","/staff");
+  assert.deepEqual(roster.find(x=>x.id===id),{id,display_name:"架空 新人",email,role:"staff",active:true,invited:true});
+  const {publicKey,privateKey}=await generateKeyPair("RS256");
+  const jwk=await exportJWK(publicKey);
+  t.mock.method(globalThis,"fetch",async()=>Response.json({keys:[{...jwk,kid:"invite"}]}));
+  async function login(subject,status,address=email) {
+    const token=await new SignJWT({email:address}).setIssuer(issuer).setAudience("salon")
+      .setSubject(subject).setExpirationTime("5m").setProtectedHeader({alg:"RS256",kid:"invite"}).sign(privateKey);
+    const res=await worker.fetch(new Request("https://demo.example.test/api/v1/customers",{headers:{
+      "Cf-Access-Jwt-Assertion":token,"Cf-Access-Authenticated-User-Email":address
+    }}),{DB,ACCESS_ISSUER:issuer,ACCESS_AUD:"salon"});
+    assert.equal(res.status,status);
+  }
+  await login("first",403);
+  db.prepare("UPDATE staff SET issuer=? WHERE id=?").run(issuer,id);
+  await login("first",403,"other@example.test");
+  db.prepare("UPDATE staff SET active=0 WHERE id=?").run(id);
+  await login("first",403);
+  assert.equal(db.prepare("SELECT subject FROM staff WHERE id=?").get(id).subject,null);
+  db.prepare("UPDATE staff SET active=1 WHERE id=?").run(id);
+  await Promise.all([login("first",200),login("first",200)]);
+  await login("second",403);
+  const count=()=>db.prepare("SELECT count(*) n FROM audit_events WHERE action='bind_subject' AND actor_id=? AND target_id=?").get(id,id).n;
+  assert.equal(count(),1);
+  await r("owner","/staff","POST",{id,action:"unlink"});
+  assert.equal((await r("owner","/staff")).find(x=>x.id===id).invited,true);
+  await r("invite","/customers");
+  assert.equal(count(),2);
+});
+
+test("職員一覧と操作はオーナー限定、招待中のオーナーがいても最後の本人を保護",async()=>{
+  const {request:r,db}=fixture();
+  await r("staff","/staff","GET",undefined,403);
+  await r("staff","/staff","POST",{id:1,action:"disable"},403);
+  const post=(data,status)=>r("owner","/staff","POST",data,status);
+  const data={display_name:"架空 代理",role:"owner",email:"other@example.test"};
+  const {id}=await post(data);
+  for (const action of ["disable","demote","unlink"]) await post({id:1,action},403);
+  await post({...data,id:1,active:false,role:"staff"},403);
+  await post({id,action:"disable"});
+  await r("other","/customers","GET",undefined,403);
+  await post({id,action:"enable"});
+  await r("other","/staff");
+  await r("other","/staff","POST",{id:1,action:"demote"});
+  await r("owner","/staff","GET",undefined,403);
+  await r("other","/staff","POST",{id,action:"disable"},403);
+  assert.equal(db.prepare("SELECT count(*) n FROM staff WHERE role='owner' AND active=1 AND subject IS NOT NULL").get().n,1);
+});
+
+test("職員の入力検証、重複拒否、主体の保持、解除による削除確認の失効",async()=>{
+  const {db,request:r}=fixture();
+  const post=(data,status)=>r("owner","/staff","POST",data,status);
+  const data={display_name:"架空 代理",role:"owner",email:"other@example.test"};
+  for (const email of ["invalid","a@@example.test","x@.test","a b@example.test","a@b..test"])
+    await post({...data,email},400);
+  await post({...data,display_name:"  "},400);
+  const {id}=await post(data);
+  await post({...data,email:" OTHER@example.test "},409);
+  await post({...data,id,active:true,email:"staff@example.test"},409);
+  await r("other","/me");
+  await post({...data,id,display_name:"架空 変更",active:true});
+  assert.equal((await r("other","/me")).display_name,"架空 変更");
+  const record=await r("owner","/customers","POST",{name:"架空"},201);
+  await r("other","/customers/1/delete-preview","POST",record);
+  const checks=()=>db.prepare("SELECT count(*) n FROM deletion_checks WHERE actor_id=?").get(id).n;
+  assert.equal(checks(),1);
+  await post({id,action:"unlink"});
+  assert.equal(checks(),0);
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
+});

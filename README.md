@@ -75,6 +75,12 @@ INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
 SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND subject='dummy-owner-id';
 ```
 
+### 2人目以降の職員登録
+
+オーナーが「職員管理」で名前・メールアドレス・役割を入力し、「追加する」を押します。同じメールを Cloudflare Access の許可リストにも手動で追加してください。案内メールは送信されません。本人が店舗のURLから同じメールで初回ログインすると「招待中」から「有効」に変わります。職員の user_uuid の事前取得は不要です。
+
+役割変更、無効化、再有効化も同じ画面で行います。自分の変更は別のオーナーに依頼します。本人のIDが変わった場合は旧セッションを失効させ、本人確認後に「紐付け解除」で再招待します。退職時は職員の無効化とAccess側の失効を両方行ってください。
+
 既存DBの更新では [影響・復旧と職員運用](docs/operations.md) に従います。一般職員にD1・Cloudflare管理権限を与えません。
 
 ### 4. 実環境での受入試験（未実施）
@@ -98,7 +104,7 @@ SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND subject='
 
 | メソッド | パス | 用途 |
 |---|---|---|
-| POST | /staff | オーナー限定の職員登録・変更 |
+| GET・POST | /staff | オーナー限定の職員一覧・登録・変更・紐付け解除 |
 | POST | 顧客または来店の詳細パス + /delete-preview | オーナー限定の削除確認 |
 | GET | /deletions | オーナー限定の消去未完了一覧 |
 | POST | /deletions/:id/finish | オーナー限定の消去・再試行 |
