@@ -139,10 +139,12 @@ async function list(n = 1) {
   const nav = $("#list");
   nav.replaceChildren();
   for (const c of result.items) {
-    const b = button(c.name, () => show(c.id));
+    const b = button("", () => show(c.id));
     b.dataset.id = c.id;
     b.setAttribute("aria-current", String(c.id === selected));
-    b.append(el("small", [`No. ${c.id}`, c.kana, c.phone].filter(Boolean).join("　")));
+    b.append(el("span", c.name), el("small", "No. " + c.id, "number"));
+    if (c.kana) b.append(el("small", c.kana, "kana"));
+    if (c.phone) b.append(el("small", c.phone, "phone"));
     nav.append(b);
   }
   if (!result.items.length) nav.append(el("p","該当する顧客はいません。"));
