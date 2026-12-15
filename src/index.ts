@@ -297,7 +297,21 @@ async function handle(req: Request, env: Env) {
   }
   if (!user) {
     await env.DB.prepare("INSERT INTO access_events(action,result) VALUES(?,?)").bind("staff_lookup","denied").run();
-    fail(403,"職員台帳の登録を確認してください。");
+    const message = "このメールアドレスは有効な職員として登録されていません。店長に登録を依頼してください。";
+    if (req.method === "GET" && ["/", "/index.html"].includes(new URL(req.url).pathname)) {
+      return new Response(`<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>職員登録の確認 | Pixelカルテ</title>
+<main>
+  <h1>Pixelカルテ</h1>
+  <p>${message}</p>
+  <a href="/cdn-cgi/access/logout">ログアウト</a>
+</main>
+</html>`, {status:403, headers:{"Content-Type":"text/html; charset=utf-8"}});
+    }
+    fail(403,message);
   }
   const path = new URL(req.url).pathname;
   if (path.startsWith("/api/v1/")) {

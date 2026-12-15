@@ -51,8 +51,8 @@ npm test はメモリ上のSQLiteと模擬公開鍵を使い、Workerの認証�
 
 ### 2. 初回配備より先に全Workerを保護
 
-1. 専用アカウントで Zero Trust 初期設定を完了し、チーム名とIdPを設定。[Workers & Pages → Protect all Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) で **All traffic**（本番とプレビュー、今後の新規Workerも対象）を選択。プレビューだけの設定では進みません。全拒否から開始し、Bypass・全員許可を作らず、本人確認した個別の検証用メールだけ許可します。
-2. Accessのアプリとグローバルセッションを短く設定（例15分、利用可能な最短設定を確認）。メールOTPではメール側のMFAを必須にします。Google等のIdPではIdP側でMFAを強制し、OTPなど迂回可能な方式を無効化します。共有端末はOSの自動ロックを併用します。
+1. 専用アカウントで Zero Trust 初期設定を完了し、チーム名とメールコード認証（One-time PIN）を設定。[Workers & Pages → Protect all Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) で **All traffic**（本番とプレビュー、今後の新規Workerも対象）を選択。プレビューだけの設定では進みません。カルテの[Accessポリシー](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/)は **Allow → Include → Login Methods → One-time PIN** とし、メールの許可リストや Bypass は使いません。どのメールアドレスでもコードで本人確認できますが、カルテを使えるのは店舗の職員台帳で有効な職員だけです。未登録・無効の人は本人確認後もカルテに入れません。
+2. Accessのアプリとグローバルセッションを短く設定（例15分、利用可能な最短設定を確認）。職員のメールアカウントではMFAを必須にします。共有端末はOSの自動ロックを併用します。
 3. Zero Trust のチームドメインから `ACCESS_ISSUER`（例 `https://example-team.cloudflareaccess.com`、末尾スラッシュなし）、Access → Applications → 対象アプリの Application Audience (AUD) Tag から `ACCESS_AUD`（例 `replace-with-application-aud` を実タグで置換）を設定。開発用変数は配備禁止。workers.dev が使えます。独自ドメインは任意です。追加時はその全経路も保護し、preview_urls は false を維持します。
 
 ### 3. 新規DBと初回オーナー
@@ -65,7 +65,7 @@ npx wrangler d1 migrations apply DB --remote --config wrangler.salon.toml
 npx wrangler deploy --config wrangler.salon.toml
 ```
 
-空台帳の段階では全員403です。Accessで事前指定した店主がログインし、店主管理下で[Accessの本人ID](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)（get-identity の user_uuid と JWT の sub）、発行元とメールを照合。トークンを外部の解析サイトやログに貼りません。店主だけがD1コンソールで初回に限り次の架空例を置換して実行し、最初のログイン者に権限を付与する方式は使いません。seed はローカル限定です。
+空台帳の段階では全員403です。事前に決めた店主がAccessで本人確認を行い、店主管理下で[Accessの本人ID](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)（get-identity の user_uuid と JWT の sub）、発行元とメールを照合。トークンを外部の解析サイトやログに貼りません。店主だけがD1コンソールで初回に限り次の架空例を置換して実行し、最初のログイン者に権限を付与する方式は使いません。seed はローカル限定です。
 
 ```sql
 INSERT INTO staff(email,role,display_name,issuer,subject)
@@ -77,15 +77,15 @@ SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND subject='
 
 ### 2人目以降の職員登録
 
-オーナーが「職員管理」で名前・メールアドレス・役割を入力し、「追加する」を押します。同じメールを Cloudflare Access の許可リストにも手動で追加してください。案内メールは送信されません。本人が店舗のURLから同じメールで初回ログインすると「招待中」から「有効」に変わります。職員の user_uuid の事前取得は不要です。
+オーナーが「職員管理」で名前・メールアドレス・役割を入力し、「追加する」を押します。これで登録は完了です。Access側の個別設定は不要です。案内メールは送信されません。本人が店舗のURLから同じメールで初回ログインすると「招待中」から「有効」に変わります。職員の user_uuid の事前取得は不要です。
 
-役割変更、無効化、再有効化も同じ画面で行います。自分の変更は別のオーナーに依頼します。本人のIDが変わった場合は旧セッションを失効させ、本人確認後に「紐付け解除」で再招待します。退職時は職員の無効化とAccess側の失効を両方行ってください。
+役割変更、無効化、再有効化も同じ画面で行います。自分の変更は別のオーナーに依頼します。本人のIDが変わった場合は旧セッションを失効させ、本人確認後に「紐付け解除」で再招待します。退職時は「職員管理」で対象者を無効化するだけでカルテの利用を停止できます。
 
 既存DBの更新では [影響・復旧と職員運用](docs/operations.md) に従います。一般職員にD1・Cloudflare管理権限を与えません。
 
 ### 4. 実環境での受入試験（未実施）
 
-各ホストの `/`、`/app.js`、`/style.css`、`/api/v1/me`、顧客・来店APIで未認証時にAccessが遮断し、別店舗・無効職員も本文取得不可、プレビュー無効、有効職員のみ200を確認します。Workerの401はJWT署名・期限・発行元・AUD・メールヘッダーを、403は台帳の有効状態・主体・役割・Originを確認します。Access自体の拒否はAccessログで区別します。
+各ホストの `/`、`/app.js`、`/style.css`、`/api/v1/me`、顧客・来店APIで未認証時にAccessが遮断し、本人確認済みの未登録者・別店舗の職員・無効職員には403でカルテ本文を返さず、プレビュー無効、有効職員のみ200を確認します。Workerの401はJWT署名・期限・発行元・AUD・メールヘッダーを、403は台帳の有効状態・主体・役割・Originを確認します。Access自体の拒否はAccessログで区別します。
 
 別タブで入力中にログアウト、失効、戻る、スリープ復帰、別人ログインを試し、表示と入力が残らないことを確認します。タブ通知は同一オリジン内です。共有端末は利用ホストを一つに統一し、全タブを閉じてIdPからも退出してください。5分無操作でログアウト、表示中は毎分と再表示時に台帳を再確認します。通信失敗・認証切れでは未保存入力も消えます。削除の確認・障害復旧と退職試験は [運用手順](docs/operations.md) を参照してください。
 

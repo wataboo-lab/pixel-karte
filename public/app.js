@@ -156,7 +156,7 @@ function staffAdmin() {
     try {
       await api("/staff","POST",data);
       form.reset();
-      notice.textContent = "追加しました。Cloudflare Accessの許可リストにもこのメールを追加してください。\n"+data.email;
+      notice.textContent = "追加しました。追加したメールアドレスでログインすると使えるようになります。";
       await refresh();
     } finally { submit.disabled = false; }
   });

@@ -111,6 +111,24 @@ test("共有、かな検索、採番、ページング、競合、来店、削�
   assert.doesNotMatch(JSON.stringify(logs),/架空|example.test/);
 });
 
+test("未登録・無効の職員には同じ案内とログアウトだけを表示する",async()=>{
+  const {DB}=fixture();
+  let first;
+  for (const user of ["unknown","inactive"]) {
+    for (const path of ["/","/index.html"]) {
+      const res=await worker.fetch(new Request("http://localhost"+path),{DB,DEV_USER_EMAIL:user+"@example.test"});
+      assert.equal(res.status,403);
+      assert.match(res.headers.get("content-type"),/^text\/html/);
+      const html=await res.text();
+      assert.match(html,/店長に登録を依頼してください/);
+      assert.match(html,/<a href="\/cdn-cgi\/access\/logout">ログアウト<\/a>/);
+      assert.doesNotMatch(html,/@|職員一覧|<script/);
+      first ??= html;
+      assert.equal(html,first);
+    }
+  }
+});
+
 test("静的ファイルもWorkerを先に通し有効職員だけに返す",async()=>{
   assert.match(readFileSync("wrangler.toml","utf8"),/^run_worker_first = true$/m);
   const {DB,db}=fixture();
