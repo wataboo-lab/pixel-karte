@@ -338,3 +338,7 @@ main[hidden] { display: none }
   .account button { font-size:14px; padding-inline:8px }
   #user { margin-right:auto }
 }
+
+.login-url-row { flex-wrap: nowrap }
+.login-url-row input { flex: 1; min-width: 0 }
+.login-url-row button { flex: none }
