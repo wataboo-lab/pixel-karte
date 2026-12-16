@@ -30,12 +30,11 @@ function button(label, fn, cls) {
   return b;
 }
 let media;
-let locked = false, actor, timer;
+let locked = false, actor, access;
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("karte-lock") : null;
 function lock(notify = false) {
   if (locked) return;
   locked = true;
-  clearTimeout(timer);
   generation++;
   listRequest++;
   owner = false;
@@ -43,6 +42,10 @@ function lock(notify = false) {
   query = "";
   media?.close();
   dialog.close();
+  $("#credentials").close();
+  $("#handoff").close();
+  $("#handoff textarea").value = "";
+  $("#invite").reset();
   editor.onsubmit = null;
   editor.reset();
   $("#fields").replaceChildren();
@@ -58,25 +61,27 @@ function lock(notify = false) {
     if (notify) localStorage.setItem("karte-lock",crypto.randomUUID());
   } catch { /* storage may be disabled */ }
 }
-function logout() {
+async function logout() {
   lock(true);
-  location.assign("/cdn-cgi/access/logout");
+  try {
+    const response = await fetch("/api/v1/logout",{method:"POST",headers:{"X-Karte":"1"},redirect:"error"});
+    if (!response.ok) throw Error();
+    location.assign(access ? "/cdn-cgi/access/logout" : "/");
+  } catch {
+    const retry = el("button","ログアウトに失敗しました。再試行");
+    retry.onclick = logout;
+    document.body.replaceChildren(retry);
+  }
 }
 if (channel) channel.onmessage = () => lock();
 window.addEventListener("storage", e => { if (e.key === "karte-lock") lock(); });
-function resetTimer() {
-  if (locked) return;
-  clearTimeout(timer);
-  timer = setTimeout(()=>logout(), 5*60*1000);
-}
-for (const name of ["pointerdown","keydown","scroll"]) window.addEventListener(name,resetTimer);
 async function api(path, method = "GET", data) {
   if (locked) throw Error();
   let response, result;
   try {
     const binary = typeof Blob !== "undefined" && data instanceof Blob;
     response = await fetch("/api/v1" + path, {
-      method, redirect:"error", cache:"no-store", headers:{"Content-Type":binary ? data.type : "application/json"}, body:binary ? data : JSON.stringify(data)
+      method, redirect:"error", cache:"no-store", headers:{"X-Karte":"1","Content-Type":binary ? data.type : "application/json"}, body:binary ? data : JSON.stringify(data)
     });
     result = await response.json();
   } catch {
@@ -98,12 +103,72 @@ async function verify() {
   } catch { if (!locked) lock(true); }
 }
 document.addEventListener("visibilitychange",()=>{
-  if (document.hidden && !locked) document.body.hidden = true;
+  if (document.hidden && !locked) {
+    document.body.hidden = true;
+    if ($("#handoff").open) $("#handoff").close();
+  }
   else if (!locked) verify();
   else document.body.hidden = false;
 });
 window.addEventListener("pagehide",()=>lock());
 setInterval(verify,60000);
+
+function handoff({login_id,password}) {
+  if (locked) return;
+  const box = $("#handoff"), text = $("#handoff textarea"), copy = $("#handoff .primary");
+  text.value = `Pixelカルテ
+ログインURL: ${location.origin}/login
+ID: ${login_id}
+初期パスワード: ${password}
+ログイン後にパスワードを変更してください。`;
+  copy.textContent = "案内文をコピー";
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(text.value);
+      copy.textContent = "コピーしました";
+    } catch {
+      text.select();
+      copy.textContent = "選択範囲をコピーしてください";
+    }
+  };
+  $("#handoff button").onclick = () => box.close();
+  const timeout = setTimeout(()=>box.close(),60000);
+  box.onclose = () => { clearTimeout(timeout); text.value = ""; copy.onclick = null; };
+  box.showModal();
+}
+function credentials(member,refresh,idOnly=false) {
+  const self = member.id===actor, box = $("#credentials"), form = $("#credentials form");
+  const {login_id,current_password,password} = form.elements;
+  const error = $("#credentials p"), save = $("#credentials .primary");
+  $("#credentials h2").textContent = member.display_name+" ／ "+(idOnly ? "ID変更" :
+    !member.login_id ? "ID・パスワード設定" : self ? "パスワード変更" : "パスワード再設定");
+  error.textContent = "";
+  login_id.value = member.login_id || "";
+  login_id.readOnly = !!member.login_id && (self ? !owner : !idOnly);
+  current_password.parentElement.hidden = current_password.disabled = !self || !member.login_id;
+  password.parentElement.hidden = password.disabled = idOnly;
+  $("#credentials button").onclick = () => box.close();
+  box.onclose = () => { form.reset(); form.onsubmit = null; };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    save.disabled = true;
+    const data = Object.fromEntries(new FormData(form));
+    try {
+      if (self) {
+        await api("/me/password","POST",data);
+        lock(true);
+        location.replace(access ? "/login" : "/");
+      } else {
+        await api("/staff","POST",{id:member.id,action:"credentials",...data});
+        box.close();
+        if (!idOnly) handoff(data);
+        await refresh();
+      }
+    } catch (e) { if (!locked) (box.open ? error : errorBox()).textContent = e.message; }
+    finally { save.disabled = false; }
+  };
+  box.showModal();
+}
 
 function staffAdmin() {
   const panel = $("#staff-admin"), form = $("#invite"), roster = $("#staff-list");
@@ -116,13 +181,6 @@ function staffAdmin() {
     window.scrollTo(0,0);
   });
   $(".account").append(entry);
-  const loginUrl = $("#login-url");
-  loginUrl.value = location.origin + "/";
-  $("#copy-login-url").onclick = async () => {
-    try { await navigator.clipboard.writeText(loginUrl.value); }
-    catch { loginUrl.select(); document.execCommand("copy"); }
-    $("#copy-status").textContent = "コピーしました。";
-  };
   $("#staff-back").onclick = () => {
     panel.hidden = true;
     $("main").hidden = $("#pending").hidden = entry.hidden = false;
@@ -136,20 +194,25 @@ function staffAdmin() {
       const {id,display_name,email,role,active,invited} = member;
       const card = el("div","","staff-member");
       const name = el("b",display_name + (id===actor ? "（自分）" : ""));
-      const state = !active ? "無効" : invited ? "招待中" : "有効";
+      const state = !active ? "無効" : "有効";
       card.append(row(name,el("small",role==="owner" ? "オーナー" : "スタッフ"),
-        el("span",state,"staff-state")),el("small",email));
-      if (id===actor) return card;
+        el("span",state,"staff-state")),el("small","ID　"+(member.login_id || "未設定")+(email ? "　"+email : "")));
+      if (id===actor) {
+        card.append(row(button(member.login_id ? "ID・パスワード変更" : "ID・パスワード設定",()=>credentials(member))));
+        return card;
+      }
       function control(label,action,detail="") {
         return button(label,async()=>{
-          if (!confirm(display_name+"（"+email+"）を"+label+"しますか？"+detail)) return;
+          if (!confirm(display_name+"（"+(member.login_id || email)+"）を"+label+"しますか？"+detail)) return;
           await api("/staff","POST",{id,action});
           await refresh();
         });
       }
       const controls = row(active ? control("無効化","disable") : control("再有効化","enable"),
         role==="owner" ? control("スタッフに変更","demote") : control("オーナーに変更","promote","\n職員管理と削除が可能になります。"));
-      if (!invited) controls.append(control("紐付け解除","unlink","\n旧セッションの失効を確認してください。次の有効なログインで再び紐付きます。"));
+      controls.prepend(button(member.login_id ? "パスワード再設定" : "ID・パスワード設定",()=>credentials(member,refresh)));
+      if (member.login_id) controls.prepend(button("ID変更",()=>credentials(member,refresh,true)));
+      if (access && email && !invited) controls.append(control("紐付け解除","unlink","\n旧セッションの失効を確認してください。次の有効なログインで再び紐付きます。"));
       card.append(controls);
       return card;
     }));
@@ -163,7 +226,8 @@ function staffAdmin() {
     try {
       await api("/staff","POST",data);
       form.reset();
-      notice.textContent = "追加しました。追加したメールアドレスでログインすると使えるようになります。";
+      notice.textContent = "追加しました。";
+      handoff(data);
       await refresh();
     } finally { submit.disabled = false; }
   });
@@ -432,12 +496,13 @@ function edit(record, parent) {
 $("#search").onsubmit = run(() => { query = $("#search input").value; kanaOnly = $("#search [name=kana]").checked; return list(); });
 $("#new").onclick = () => edit({},null);
 $("#cancel").onclick = () => dialog.close();
-$("#logout").onclick = event => { event.preventDefault(); logout(); };
+$("#logout").onclick = event => { event.preventDefault(); return logout(); };
 window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
 run(async () => {
   const me = await api("/me");
   actor = me.id;
-  resetTimer();
+  access = me.access;
+  $(".account").append(button(me.login_id ? "パスワード変更" : "ID・パスワード設定",()=>credentials(me)));
   if (!document.hidden) document.body.hidden = false;
   owner = me.role === "owner";
   if (me.images) {

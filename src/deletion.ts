@@ -1,24 +1,24 @@
 import { purge } from "./images.ts";
-import type { Identity } from "./auth.ts";
+import { staffGuard, type Principal } from "./auth.ts";
 
 type SQL = (s: string, ...args: unknown[]) => D1PreparedStatement;
 type Target = { customer: number; visit: number | null };
 const json = Response.json.bind(Response);
 
-export async function deletion(db: D1Database, sql: SQL, actor: number, auth: Identity,
+export async function deletion(db: D1Database, sql: SQL, actor: number, auth: Principal,
     target: Target, version: number, challenge?: string) {
   const {customer, visit} = target;
   const type = visit ? "visits" : "customers";
   const log = (action: string) => sql(`INSERT INTO audit_events(actor_id,action,target_type,target_id,customer_id,result)
     VALUES(?,?,?,?,?,CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`,actor,action,type,visit ?? customer,customer);
   // Capture the version, related changes and count in a single snapshot.
+  const {guard,args:credentials} = staffGuard(actor,auth);
   const snapshot = `SELECT c.id customer_id, v.id visit_id, c.visit_revision revision,
     CASE WHEN v.id IS NULL THEN c.version ELSE v.version END version,
     CASE WHEN v.id IS NULL THEN (SELECT count(*) FROM visits WHERE customer_id=c.id) ELSE 1 END affected
     FROM visible_customers c LEFT JOIN visible_visits v ON v.customer_id=c.id AND v.id=?
-    WHERE c.id=? AND v.id IS ? AND EXISTS
-    (SELECT 1 FROM staff WHERE id=? AND role='owner' AND active=1 AND issuer=? AND subject=? AND email=?)`;
-  const args = [visit,customer,visit,actor,auth.issuer,auth.subject,auth.email];
+    WHERE c.id=? AND v.id IS ? AND ${guard}`;
+  const args = [visit,customer,visit,...credentials];
   if (challenge === undefined) {
     const key = crypto.randomUUID();
     const [,result] = await db.batch([

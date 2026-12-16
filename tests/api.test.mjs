@@ -8,7 +8,7 @@ import worker from "../src/index.ts";
 // D1の使用部分だけをメモリ上のSQLiteに接続する。外部通信・永続化なし。
 function fixture(latest=true,IMAGES) {
   const db = new DatabaseSync(":memory:");
-  for (const path of ["migrations/0001_initial.sql","migrations/0002_stage1.sql", ...(latest ? ["migrations/0003_fields.sql","migrations/0004_images.sql"] : []),"tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
+  for (const path of ["migrations/0001_initial.sql","migrations/0002_stage1.sql", ...(latest ? ["migrations/0003_fields.sql","migrations/0004_images.sql"] : []),"migrations/0005_password.sql","tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
   const DB = {
     prepare(sql) {
       const statement = db.prepare(sql);
@@ -29,7 +29,7 @@ function fixture(latest=true,IMAGES) {
   };
   async function request(user,path,method="GET",data,status=200,origin="http://localhost") {
     const req = new Request("http://localhost/api/v1"+path,{
-      method, headers:{Origin:origin,"Content-Type":"application/json",
+      method, headers:{"X-Karte":"1",Origin:origin,"Content-Type":"application/json",
         "Cf-Access-Authenticated-User-Email":"owner@example.test"},body:JSON.stringify(data)
     });
     const res = await worker.fetch(req,{DB,IMAGES,DEV_USER_EMAIL:user && user+"@example.test"});
@@ -129,7 +129,7 @@ test("未登録・無効の職員には同じ案内とログアウトだけを�
   }
 });
 
-test("静的ファイルもWorkerを先に通し有効職員だけに返す",async()=>{
+test("静的ファイルもWorkerを先に通しログイン画面と業務用の配信を分ける",async()=>{
   assert.match(readFileSync("wrangler.toml","utf8"),/^run_worker_first = true$/m);
   const {DB,db}=fixture();
   for (const path of ["/","/app.js","/style.css"]) {
@@ -138,6 +138,7 @@ test("静的ファイルもWorkerを先に通し有効職員だけに返す",asy
       let calls=0;
       const res=await worker.fetch(new Request("http://localhost"+path),{DB,
         DEV_USER_EMAIL:user && user+"@example.test",ASSETS:{fetch(){calls++;return new Response(file);}}});
+      if (!user && path==="/") { assert.equal(res.status,200); assert.match(await res.text(),/スタッフID/); assert.equal(calls,0); continue; }
       assert.equal(res.status,status);
       assert.equal(calls,Number(status===200));
       assert.equal(res.headers.get("cache-control"),"private, no-store");
@@ -149,7 +150,7 @@ test("静的ファイルもWorkerを先に通し有効職員だけに返す",asy
 
 test("オーナーだけが主体を承認・変更・無効化できる",async()=>{
   const {db,request:r}=fixture();
-  const data={role:"staff",active:true,email:"new@example.test",subject:"other",display_name:"架空"};
+  const data={login_id:"new",password:"test-password",role:"staff",active:true,email:"new@example.test",subject:"other",display_name:"架空"};
   await r("staff","/staff","POST",data,403);
   const {id}=await r("owner","/staff","POST",data);
   await r("new","/me","GET",undefined,403);
@@ -217,7 +218,7 @@ test("署名済みの同一JWTでプレビューと削除ができ、別の主�
   async function send(jwt,method,path,data,status) {
     const origin="https://demo.example.test";
     const res=await worker.fetch(new Request(origin+"/api/v1"+path,{method,headers:{
-      Origin:origin,"Content-Type":"application/json","Cf-Access-Jwt-Assertion":jwt,
+      "X-Karte":"1",Origin:origin,"Content-Type":"application/json","Cf-Access-Jwt-Assertion":jwt,
       "Cf-Access-Authenticated-User-Email":email},body:JSON.stringify(data)}),
       {DB,ACCESS_ISSUER:issuer,ACCESS_AUD:"demo"});
     assert.equal(res.status,status);
@@ -235,7 +236,7 @@ test("署名済みの同一JWTでプレビューと削除ができ、別の主�
 
 test("削除確認はオーナー本人に限定し、版や件数が違えば拒否する",async()=>{
   const {db,request:r}=fixture();
-  await r("owner","/staff","POST",{role:"owner",active:true,email:"other@example.test",
+  await r("owner","/staff","POST",{login_id:"other",password:"test-password",role:"owner",active:true,email:"other@example.test",
     subject:"other@example.test",display_name:"架空"});
   const c=await r("owner","/customers","POST",{name:"架空"},201);
   const path="/customers/1";
@@ -257,7 +258,7 @@ test("Content-Lengthとストリームの実バイト数を制限",async()=>{
   await r("staff","/customers","POST",{name:"あ".repeat(14000)},413);
   for (const length of ["40001","1"]) {
     const req=new Request("http://localhost/api/v1/customers",{method:"POST",duplex:"half",
-      headers:{Origin:"http://localhost","Content-Type":"application/json","Content-Length":length},
+      headers:{"X-Karte":"1",Origin:"http://localhost","Content-Type":"application/json","Content-Length":length},
       body:new ReadableStream({start(ctrl){ctrl.enqueue(new Uint8Array(40000));ctrl.enqueue(new Uint8Array(1));ctrl.close();}})});
     assert.equal((await worker.fetch(req,{DB,DEV_USER_EMAIL:"staff@example.test"})).status,413);
     if (length==="40001") assert.equal(req.bodyUsed,false);
@@ -355,7 +356,7 @@ async function imageFixture() {
   await r("staff","/customers/1/visits","POST",{visited_at:"2026-01-01T00:00:00Z"},201);
   async function image(path,status,body,user="staff",type=body===png?"image/png":"image/jpeg"){
     const res=await worker.fetch(new Request("http://localhost/api/v1/images"+path,{
-      method:body?"POST":"GET",body,headers:{Origin:"http://localhost","Content-Type":type}
+      method:body?"POST":"GET",body,headers:{"X-Karte":"1",Origin:"http://localhost","Content-Type":type}
     }),{DB,IMAGES,DEV_USER_EMAIL:user && user+"@example.test"});
     assert.equal(res.headers.get("cache-control"),"private, no-store");
     assert.equal(res.status,status);
@@ -498,9 +499,9 @@ test("招待は同じ発行元・メールの初回のみ紐付き、解除ま�
   const {db,DB,request:r}=fixture();
   const issuer="https://invite-test.cloudflareaccess.com";
   const email="invite@example.test";
-  const {id}=await r("owner","/staff","POST",{display_name:"架空 新人",email,role:"staff"});
+  const {id}=await r("owner","/staff","POST",{login_id:"invite",password:"test-password",display_name:"架空 新人",email,role:"staff"});
   const roster=await r("owner","/staff");
-  assert.deepEqual(roster.find(x=>x.id===id),{id,display_name:"架空 新人",email,role:"staff",active:true,invited:true});
+  assert.deepEqual(roster.find(x=>x.id===id),{id,login_id:"invite",display_name:"架空 新人",email,role:"staff",active:true,invited:true});
   const {publicKey,privateKey}=await generateKeyPair("RS256");
   const jwk=await exportJWK(publicKey);
   t.mock.method(globalThis,"fetch",async()=>Response.json({keys:[{...jwk,kid:"invite"}]}));
@@ -534,7 +535,7 @@ test("職員一覧と操作はオーナー限定、招待中のオーナーが�
   await r("staff","/staff","GET",undefined,403);
   await r("staff","/staff","POST",{id:1,action:"disable"},403);
   const post=(data,status)=>r("owner","/staff","POST",data,status);
-  const data={display_name:"架空 代理",role:"owner",email:"other@example.test"};
+  const data={login_id:"other",password:"test-password",display_name:"架空 代理",role:"owner",email:"other@example.test"};
   const {id}=await post(data);
   for (const action of ["disable","demote","unlink"]) await post({id:1,action},403);
   await post({...data,id:1,active:false,role:"staff"},403);
@@ -551,7 +552,7 @@ test("職員一覧と操作はオーナー限定、招待中のオーナーが�
 test("職員の入力検証、重複拒否、主体の保持、解除による削除確認の失効",async()=>{
   const {db,request:r}=fixture();
   const post=(data,status)=>r("owner","/staff","POST",data,status);
-  const data={display_name:"架空 代理",role:"owner",email:"other@example.test"};
+  const data={login_id:"other",password:"test-password",display_name:"架空 代理",role:"owner",email:"other@example.test"};
   for (const email of ["invalid","a@@example.test","x@.test","a b@example.test","a@b..test"])
     await post({...data,email},400);
   await post({...data,display_name:"  "},400);
@@ -568,4 +569,92 @@ test("職員の入力検証、重複拒否、主体の保持、解除による�
   await post({id,action:"unlink"});
   assert.equal(checks(),0);
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
+});
+
+function passwordFixture() {
+  const {db,DB,request} = fixture();
+  const origin="https://demo.example.test";
+  async function send(path,data,cookie="",status=200,ip="192.0.2.1",csrf=true) {
+    const headers={Origin:origin,"Content-Type":"application/json",Cookie:cookie,"CF-Connecting-IP":ip};
+    if (csrf) headers["X-Karte"]="1";
+    const res=await worker.fetch(new Request(origin+"/api/v1"+path,{
+      method:data ? "POST":"GET",headers,body:JSON.stringify(data)
+    }),{DB});
+    assert.equal(res.status,status,path);
+    return res;
+  }
+  const login=async data=>(await send("/login",data)).headers.get("Set-Cookie").split(";")[0];
+  return {db,request,send,login};
+}
+
+test("Access移行、Cookie属性、平文非保存、セッション期限と手動ログアウト、CSRF",async()=>{
+  const {db,request,send,login}=passwordFixture();
+  const data={login_id:"demo.owner",password:crypto.randomUUID()};
+  await request("owner","/me/password","POST",data);
+  await send("/login",data,"",403,undefined,false);
+  const set=(await send("/login",data)).headers.get("Set-Cookie");
+  for (const attr of ["Max-Age=2592000","Secure","HttpOnly","SameSite=Lax","Path=/"]) assert.ok(set.includes(attr));
+  const cookie=set.split(";")[0];
+  assert.equal((await (await send("/me",undefined,cookie)).json()).role,"owner");
+  const customer=await (await send("/customers",{name:"架空"},cookie,201)).json();
+  const preview=await (await send("/customers/1/delete-preview",customer,cookie)).json();
+  assert.ok(preview.challenge);
+  await send("/staff",{id:2,action:"disable"},cookie,403,undefined,false);
+  for (const table of ["staff","sessions","login_attempts","audit_events"]) {
+    const contents=JSON.stringify(db.prepare("SELECT * FROM "+table).all());
+    assert.ok(!contents.includes(data.password) && !contents.includes(cookie.split("=")[1]));
+  }
+  await send("/logout",{},cookie);
+  await send("/me",undefined,cookie,401);
+  const other=await login(data);
+  db.exec("UPDATE sessions SET expires=unixepoch()-1");
+  await send("/me",undefined,other,401);
+  for (const path of ["/customers","/images","/images/1"]) await send(path,undefined,"",401);
+});
+
+test("メールなしの追加、ID重複・形式、スタッフ権限、再設定・無効化で全端末失効",async()=>{
+  const {request,send,login}=passwordFixture();
+  const owner={login_id:"manager",password:crypto.randomUUID()};
+  await request("owner","/me/password","POST",owner);
+  const admin=await login(owner);
+  const data={display_name:"架空",role:"staff",login_id:"demo-1",password:crypto.randomUUID()};
+  for (const login_id of ["ab","a".repeat(33),"全角1","abc ","ab@"]) await send("/staff",{...data,login_id},admin,400);
+  await send("/staff",{...data,password:"1234567"},admin,400);
+  const {id}=await (await send("/staff",data,admin)).json();
+  await send("/staff",{...data,login_id:"DEMO-1"},admin,409);
+  await send("/staff",{...data,login_id:"other"},admin);
+  const first=await login(data),second=await login(data);
+  await send("/staff",undefined,first,403);
+  await send("/staff",{id:1,action:"disable"},first,403);
+  await send("/me/password",{...data,login_id:"other"},first,403);
+  await send("/staff",{id,action:"credentials",login_id:"other"},admin,409);
+  const reset={id,action:"credentials",login_id:"demo_2",password:crypto.randomUUID()};
+  await send("/staff",reset,admin);
+  for (const old of [first,second]) await send("/customers",undefined,old,401);
+  await send("/login",data,"",401);
+  const current=await login(reset);
+  const next={login_id:reset.login_id,password:crypto.randomUUID()};
+  await send("/me/password",{...next,current_password:"wrong"},current,400);
+  await send("/me/password",{...next,current_password:reset.password},current);
+  await send("/me",undefined,current,401);
+  const final=await login(next);
+  await send("/staff",{id,action:"disable"},admin);
+  await send("/login",next,"",401);
+  await send("/staff",{id,action:"enable"},admin);
+  await send("/me",undefined,final,401);
+});
+
+test("ID単位とIP単位の一時ロック、存在しないIDでも同じ応答",async()=>{
+  const {db,request,send}=passwordFixture();
+  const data={login_id:"user.01",password:crypto.randomUUID()};
+  await request("staff","/me/password","POST",data);
+  const denied=async (info,ip)=>assert.deepEqual(await (await send("/login",info,"",401,ip)).json(),
+    {error:"IDまたはパスワードが違います"});
+  for (let i=0;i<5;i++) await denied({...data,login_id:"USER.01",password:"wrong"},"192.0.2."+i);
+  await denied(data,"192.0.2.50");
+  db.exec("UPDATE login_attempts SET until_at=unixepoch()-1");
+  await send("/login",data);
+  for (let i=0;i<30;i++) await denied({...data,login_id:"unknown"+i});
+  await denied(data);
+  await send("/login",data,"",200,"192.0.2.51");
 });

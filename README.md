@@ -4,6 +4,14 @@
 
 **独立した検証用店舗・架空データ限定。実顧客の入力、既存店舗への配備、一般公開は禁止。** 実導入の条件は末尾を参照してください。
 
+## スタッフIDでログイン
+
+通常は店舗のURLでスタッフIDとパスワードを入力します。IDは半角英数字・ハイフン・アンダースコア・ピリオドの3〜32文字で、店舗内では大文字と小文字を区別せず一意です。パスワードは8文字以上で、他のサービスと使い回さないでください。保存するのはランダムなソルトとPBKDF2-HMAC-SHA256（10万回）の結果です。
+
+**既存店舗では先にAccessを残したまま移行します。** [退避・復旧手順](docs/operations.md)を確認し、店主承認後に0005と新版を適用します。オーナーは従来のAccessで入り「ID・パスワード設定」で自分の資格を登録します。別のブラウザで店舗の `/login` を開き、新しいIDで職員管理に入れることを確認してください。スタッフも本人が同じ入口から設定でき、オーナーが代行する場合は職員一覧から設定します。全員の準備ができたらAccessを外し、Workerの `ACCESS_ISSUER` と `ACCESS_AUD` を未設定にして、JWTなしで再検証します。
+
+ログインは最長30日間です。5分無操作でのログアウトはありません。共有端末では離席時にOSをロックし、交代時は必ず「ログアウト」を押してください。
+
 ## ローカルで試す
 
 Node.js 24系とnpmを使用します。以下はローカルDBだけを使います。実データは入力しないでください。
@@ -29,7 +37,9 @@ http://127.0.0.1:8787/ を開きます。ローカル状態は .wrangler/ に保
 | owner@example.test | 閲覧・登録・編集・削除 |
 | staff@example.test | 閲覧・登録・編集 |
 | inactive@example.test または未登録 | 403 |
-| 未設定でAccess認証なし | 401 |
+| 未設定でAccess認証・Cookieなし | ルートはログイン画面、業務APIは401 |
+
+開発用メールで初回のID・パスワード設定後、DEV_USER_EMAILを外して再起動し、IDログインを試します。以下の職員切替試験では先にログアウトしてください。
 
 1. オーナーで架空の顧客を登録し、フリガナを「テスト」にして「てすと」で検索します。来店を登録し、編集後も再読み込みで反映されるか確認します。
 2. スタッフに切り替え、同じ記録が見え、顧客・来店の削除ボタンが出ないことを確認します。別タブから同じ版を編集すると後の保存は409になります。
@@ -49,11 +59,11 @@ npm test はメモリ上のSQLiteと模擬公開鍵を使い、Workerの認証�
 
 `cp -n wrangler.toml wrangler.salon.toml` で検証専用の非追跡設定を作り、先頭のセクション外に `account_id = "00000000000000000000000000000000"` を追加して対象IDに置換。環境変数による別アカウント指定を外し、name と database_name は未使用の検証名に変更します。以後すべて同じ設定を指定し、`npx wrangler d1 list --config wrangler.salon.toml` でも照合。作成先・差分・料金・停止条件を記録し、店主承認後だけ先に進みます。実設定は店舗管理の専用作業コピー内のこのファイルだけに置きます。鍵・出力・画像・移行対応表はリポジトリ外の店舗専用暗号化領域に限定します。
 
-### 2. 初回配備より先に全Workerを保護
+### 2. 入口の設定
 
-1. 専用アカウントで Zero Trust 初期設定を完了し、チーム名とメールコード認証（One-time PIN）を設定。[Workers & Pages → Protect all Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) で **All traffic**（本番とプレビュー、今後の新規Workerも対象）を選択。プレビューだけの設定では進みません。カルテの[Accessポリシー](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/)は **Allow → Include → Login Methods → One-time PIN** とし、メールの許可リストや Bypass は使いません。どのメールアドレスでもコードで本人確認できますが、カルテを使えるのは店舗の職員台帳で有効な職員だけです。未登録・無効の人は本人確認後もカルテに入れません。
-2. Accessのアプリとグローバルセッションを短く設定（例15分、利用可能な最短設定を確認）。職員のメールアカウントではMFAを必須にします。共有端末はOSの自動ロックを併用します。
-3. Zero Trust のチームドメインから `ACCESS_ISSUER`（例 `https://example-team.cloudflareaccess.com`、末尾スラッシュなし）、Access → Applications → 対象アプリの Application Audience (AUD) Tag から `ACCESS_AUD`（例 `replace-with-application-aud` を実タグで置換）を設定。開発用変数は配備禁止。workers.dev が使えます。独自ドメインは任意です。追加時はその全経路も保護し、preview_urls は false を維持します。
+HTTPSで `run_worker_first = true`、`preview_urls = false` を維持します。開発用のDEV_USER_EMAILは配備禁止です。Cloudflare Accessは任意です。有効にするとAccessの本人確認とカルテ側の認証が二重の入口になり、Accessの期限が先に来ることもあります。検証済みJWTの発行元・主体・メールが有効な職員と一致すれば従来どおりパスワード入力を省略できます。有効なアプリCookieを優先します。
+
+Accessを併用するときだけ、店舗のAccessポリシーで全経路を保護し、チームドメインを `ACCESS_ISSUER`、対象アプリのAudienceを `ACCESS_AUD` に設定します。未登録のAccess利用者は通常の入口で403になります。IDでのログイン画面は `/login` です。
 
 ### 3. 新規DBと初回オーナー
 
@@ -65,29 +75,37 @@ npx wrangler d1 migrations apply DB --remote --config wrangler.salon.toml
 npx wrangler deploy --config wrangler.salon.toml
 ```
 
-空台帳の段階では全員403です。事前に決めた店主がAccessで本人確認を行い、店主管理下で[Accessの本人ID](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)（get-identity の user_uuid と JWT の sub）、発行元とメールを照合。トークンを外部の解析サイトやログに貼りません。店主だけがD1コンソールで初回に限り次の架空例を置換して実行し、最初のログイン者に権限を付与する方式は使いません。seed はローカル限定です。
+空台帳では業務APIを利用できません。最初のログイン者に権限を与えません。新規店舗では指定した店主だけが、隔離した店舗端末のBashで次のように初期パスワードを非表示で入力し、ハッシュを作ります。平文をSQL・引数・履歴に残さず、ハッシュも外部へ共有しません。
+
+```sh
+read -rs -p '初期パスワード（8文字以上） ' pw
+printf '%s' "$pw" | node --input-type=module -e 'import {readFileSync} from "node:fs"; import {passwordHash} from "./src/password.ts"; console.log(await passwordHash(readFileSync(0,"utf8")))'
+unset pw
+```
+
+店主がD1コンソールで下記の架空の名前・ID・ハッシュを置き換え、空の台帳に1件だけ追加し監査を照合します。seed はローカル限定です。
 
 ```sql
-INSERT INTO staff(email,role,display_name,issuer,subject)
-SELECT 'manager@example.test','owner','架空 店長','https://example-team.cloudflareaccess.com','dummy-owner-id'
+INSERT INTO staff(email,role,display_name,login_id,password_hash)
+SELECT 'no-email:'||lower(hex(randomblob(16))),'owner','架空 店長','demo.owner','REPLACE_WITH_HASH'
 WHERE NOT EXISTS (SELECT 1 FROM staff);
 INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
-SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND subject='dummy-owner-id';
+SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND login_id='demo.owner' AND role='owner';
 ```
 
 ### 2人目以降の職員登録
 
-オーナーが「職員管理」で名前・メールアドレス・役割を入力し、「追加する」を押します。これで登録は完了です。Access側の個別設定は不要です。案内メールは送信されません。本人が店舗のURLから同じメールで初回ログインすると「招待中」から「有効」に変わります。職員の user_uuid の事前取得は不要です。
+オーナーが「職員管理」で名前・スタッフID・初期パスワード・役割を入力します。メールは任意です。「案内文をコピー」でURL・ID・初期パスワードをまとめ、本人確認後に対面または個別の安全な経路で渡します。共有チャットには貼らず、渡したらクリップボードを消去します。初期パスワードの表示は追加・再設定直後だけです。初回ログイン後すぐに本人が「パスワード変更」で変更することを推奨します。
 
-役割変更、無効化、再有効化も同じ画面で行います。自分の変更は別のオーナーに依頼します。本人のIDが変わった場合は旧セッションを失効させ、本人確認後に「紐付け解除」で再招待します。退職時は「職員管理」で対象者を無効化するだけでカルテの利用を停止できます。
+忘れた場合はオーナーが本人確認後に一覧から再設定します。ID変更・パスワード再設定・無効化で全端末のアプリセッションが失効します。退職時は即時に無効化し、併用中のAccessも失効させます。役割変更や無効化を自分に対して行うことはできません。
 
 既存DBの更新では [影響・復旧と職員運用](docs/operations.md) に従います。一般職員にD1・Cloudflare管理権限を与えません。
 
 ### 4. 実環境での受入試験（未実施）
 
-各ホストの `/`、`/app.js`、`/style.css`、`/api/v1/me`、顧客・来店APIで未認証時にAccessが遮断し、本人確認済みの未登録者・別店舗の職員・無効職員には403でカルテ本文を返さず、プレビュー無効、有効職員のみ200を確認します。Workerの401はJWT署名・期限・発行元・AUD・メールヘッダーを、403は台帳の有効状態・主体・役割・Originを確認します。Access自体の拒否はAccessログで区別します。
+Accessなしで各ホストの `/` にログイン画面だけが表示され、未認証の `/app.js`、`/api/v1/me`、顧客・来店・画像APIが401になることを確認します。無効職員でのログイン拒否、一般スタッフの職員管理・顧客削除の403、オーナーの操作を確認します。Access併用時はJWTの署名・期限・発行元・AUD・メールと職員台帳の照合も試します。
 
-別タブで入力中にログアウト、失効、戻る、スリープ復帰、別人ログインを試し、表示と入力が残らないことを確認します。タブ通知は同一オリジン内です。共有端末は利用ホストを一つに統一し、全タブを閉じてIdPからも退出してください。5分無操作でログアウト、表示中は毎分と再表示時に台帳を再確認します。通信失敗・認証切れでは未保存入力も消えます。削除の確認・障害復旧と退職試験は [運用手順](docs/operations.md) を参照してください。
+別タブで入力中にログアウト、失効、戻る、スリープ復帰、別人ログインを試し、表示と入力が残らないことを確認します。タブ通知は同一オリジン内です。共有端末は利用ホストを一つに統一し、全タブを閉じてIdPからも退出してください。表示中は毎分と再表示時に台帳を再確認します。通信失敗・認証切れでは未保存入力も消えます。削除の確認・障害復旧と退職試験は [運用手順](docs/operations.md) を参照してください。
 
 ## 写真・手書き・テンプレート（0004）
 
@@ -100,10 +118,12 @@ SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND subject='
 
 ## API
 
-共通接頭辞は `/api/v1` です。GET以外には同一オリジンの Origin が必要です。画像操作と候補削除以外の書込みと検索には application/json の本文を送ります。PUTで省略した0003の追加項目は旧クライアントとの互換のため保持します。従来の任意項目は省略すると空になります。PUTと削除確認には取得時の数値 version を含めます。JSON本文は40,000バイトまでです。
+共通接頭辞は `/api/v1` です。GET以外には同一オリジンの Origin と `X-Karte: 1` が必要です。画像操作と候補削除以外の書込みと検索には application/json の本文を送ります。PUTで省略した0003の追加項目は旧クライアントとの互換のため保持します。従来の任意項目は省略すると空になります。PUTと削除確認には取得時の数値 version を含めます。JSON本文は40,000バイトまでです。
 
 | メソッド | パス | 用途 |
 |---|---|---|
+| POST | /login・/logout | ログイン・ログアウト |
+| POST | /me/password | 本人の初期設定・現在のパスワードを確認して変更 |
 | GET・POST | /staff | オーナー限定の職員一覧・登録・変更・紐付け解除 |
 | POST | 顧客または来店の詳細パス + /delete-preview | オーナー限定の削除確認 |
 | GET | /deletions | オーナー限定の消去未完了一覧 |
@@ -129,4 +149,4 @@ SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND subject='
 
 ## 実データ導入前の残作業
 
-実Accessでの上記試験、店主による権限・保持期間の承認、独立媒体でのバックアップと隔離復元・削除再適用、オーナー限定の削除と期限切れ・変更時の拒否を実証するまで導入不可です。[移行方針と段階別の範囲](docs/migration.md) と [公開条件](SECURITY.md) も参照してください。AIは下書きの検証だけです。外部モデルやMCPへ職員資格を渡さず、自動確定を認めません。
+実際の認証構成での上記試験、店主による権限・保持期間の承認、独立媒体でのバックアップと隔離復元・削除再適用、オーナー限定の削除と期限切れ・変更時の拒否を実証するまで導入不可です。[移行方針と段階別の範囲](docs/migration.md) と [公開条件](SECURITY.md) も参照してください。AIは下書きの検証だけです。外部モデルやMCPへ職員資格を渡さず、自動確定を認めません。

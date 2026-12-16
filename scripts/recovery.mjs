@@ -64,6 +64,8 @@ function replay(db,current) {
   const keys=new Set(current.deleted.map(x=>x.customer_id+"/"+x.visit_id));
   check(old.deleted.every(x=>keys.has(x.customer_id+"/"+x.visit_id)));
   db.exec("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; BEGIN; DELETE FROM deletion_checks; UPDATE staff SET active=0;");
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get())
+    db.exec("DELETE FROM sessions; DELETE FROM login_attempts;");
   if (old.images) {
     check(Array.isArray(current.images));
     const retained=new Set(current.images);

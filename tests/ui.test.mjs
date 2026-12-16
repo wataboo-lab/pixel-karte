@@ -35,7 +35,7 @@ async function tab(channels=[], fetch, confirm=()=>false) {
     },
     async fetch(path,options) {
       if (options.method==="PUT") state.saved=JSON.parse(options.body);
-      return Response.json(path.endsWith("/me") ? {id:1,role:"staff"} : {items:[]},{status:state.status});
+      return Response.json(path.endsWith("/me") ? {id:1,role:"staff",access:true} : {items:[]},{status:state.status});
     }
   };
   if (fetch) context.fetch=fetch;
@@ -51,7 +51,7 @@ test("別タブのログアウトで入力と詳細を消し、遅延応答を�
   let release;
   b.context.fetch=()=>new Promise(resolve=>{release=resolve});
   const inFlight=b.context.list();
-  a.get("#logout").onclick({preventDefault(){}});
+  await a.get("#logout").onclick({preventDefault(){}});
   release(Response.json({items:[{id:1,name:"架空"}]}));
   await assert.rejects(inFlight);
   assert.equal(a.state.path,"/cdn-cgi/access/logout");

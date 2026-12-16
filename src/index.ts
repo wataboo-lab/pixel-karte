@@ -1,8 +1,10 @@
 import { imageApi, withImages } from "./images.ts";
 import { deletion, finish } from "./deletion.ts";
-import { identity, type Env, type Identity } from "./auth.ts";
+import { identity, type Env, staffGuard, type Principal } from "./auth.ts";
+import { authenticate, login, loginId, logout, passwordHash, sessionHash } from "./password.ts";
+import { loginPage } from "./login-page.ts";
 
-type Staff = { id: number; display_name: string; role: "staff" | "owner" };
+type Staff = { login_id:string|null; id: number; display_name: string; role: "staff" | "owner" };
 type Body = Record<string, unknown>;
 const json = Response.json.bind(Response);
 function fail(status: number, error: string): never { throw json({ error }, { status }); }
@@ -96,14 +98,38 @@ async function body(req: Request): Promise<Body> {
   return data;
 }
 
-async function api(req: Request, db: D1Database, user: Staff, auth: Identity, bucket?: R2Bucket) {
+async function api(req: Request, db: D1Database, user: Staff, auth: Principal, bucket?: R2Bucket) {
   const url = new URL(req.url);
   const path = url.pathname.slice("/api/v1".length);
   const method = req.method;
-  if (method !== "GET" && req.headers.get("Origin") !== url.origin) fail(403, "送信元を確認できません。");
-  if (method === "GET" && path === "/me") return json({...user,images:!!bucket});
-
   const sql = (s: string, ...args: unknown[]) => db.prepare(s).bind(...args);
+  if (method === "GET" && path === "/me")
+    return json({...user,images:!!bucket,access:!("tokenHash" in auth) || req.headers.has("Cf-Access-Jwt-Assertion")});
+  if (method === "POST" && path === "/me/password") {
+    const data = await body(req);
+    const name = loginId(data.login_id ?? user.login_id);
+    if (user.login_id && user.role!=="owner" && name!==user.login_id) fail(403,"オーナー専用です。");
+    let previous = null;
+    if (user.login_id) {
+      try {
+        const verified = await authenticate(req,db,user.login_id,data.current_password);
+        if (verified.id!==user.id) fail(409,"再ログインしてください。");
+        previous = verified.hash;
+      } catch (e) {
+        if (e instanceof Response && e.status===401) fail(400,"現在のパスワードを確認し、時間をおいてお試しください。");
+        throw e;
+      }
+    }
+    const {guard,args} = staffGuard(user.id,auth,false);
+    const [result] = await db.batch([
+      sql(`UPDATE OR IGNORE staff SET login_id=?,password_hash=? WHERE id=? AND password_hash IS ?
+        AND (login_id IS NULL OR login_id=? OR role='owner') AND ${guard} RETURNING id`,
+        name,await passwordHash(data.password),user.id,previous,name,...args),
+      sql("INSERT INTO audit_events(actor_id,action,target_type,target_id,result) SELECT ?,'password','staff',?,'ok' WHERE changes()=1",user.id,user.id)
+    ]);
+    if (!result.results.length) fail(409,"IDの重複または職員設定を確認してください。");
+    return logout(db,null);
+  }
   if (path==="/images" || path.startsWith("/images/")) return imageApi(req,db,sql,bucket,user,path);
   const option = /^\/visit-options(?:\/([1-9]\d*))?$/.exec(path);
   if (option) {
@@ -139,7 +165,7 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity, bu
       return json((await sql("SELECT id,customer_id,visit_id,affected FROM deletion_jobs WHERE completed_at IS NULL ORDER BY id LIMIT 50").all()).results);
     if (path === "/staff" && method === "GET") {
       const [rows] = await db.batch<Body>([
-        sql("SELECT id,display_name,email,role,active,subject IS NULL AS invited FROM staff ORDER BY id"),
+        sql("SELECT id,display_name,login_id,CASE WHEN instr(email,'@')>0 THEN email ELSE '' END email,role,active,subject IS NULL AS invited FROM staff ORDER BY id"),
         sql("INSERT INTO audit_events(actor_id,action,target_type,result) VALUES(?,'list','staff','ok')",user.id)
       ]);
       return json(rows.results.map(row=>({...row,active:!!row.active,invited:!!row.invited})));
@@ -148,39 +174,47 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity, bu
       const data = await body(req);
       const id = data.id === undefined ? null : positive(data.id);
       if (id === user.id) fail(403,"本人の変更は別のオーナーが行います。");
-      // 更新と同じ文で、対象とは別の有効な紐付け済みオーナーが残ることを保証する。
-      const guard = "EXISTS (SELECT 1 FROM staff WHERE id=? AND role='owner' AND active=1 AND issuer=? AND subject=? AND email=?)";
-      const args = [user.id,auth.issuer,auth.subject,auth.email];
+      const {guard,args} = staffGuard(user.id,auth);
+      const issuer = "issuer" in auth ? auth.issuer : null;
       let change: D1PreparedStatement, action: string;
-      if (data.action !== undefined) {
+      if (id && data.action==="credentials") {
+        const name = loginId(data.login_id);
+        action = data.password===undefined ? "change_id" : "reset_password";
+        const hash = data.password===undefined ? null : await passwordHash(data.password);
+        change = sql(`UPDATE OR IGNORE staff SET login_id=?,password_hash=coalesce(?,password_hash)
+          WHERE id=? AND (password_hash IS NOT NULL OR ? IS NOT NULL) AND ${guard} RETURNING id`,
+          name,hash,id,hash,...args);
+      } else if (data.action !== undefined) {
         const actions = new Map([
           ["enable","active=1"],["disable","active=0"],["promote","role='owner'"],
-          ["demote","role='staff'"],["unlink","subject=NULL,issuer=?"]
+          ["demote","role='staff'"],["unlink","subject=NULL,issuer=coalesce(?,issuer)"]
         ]);
         action = field(data,"action",10,true);
         const assignment = actions.get(action);
         if (!id || !assignment) fail(400,"職員操作が不正です。");
         change = sql(`UPDATE staff SET ${assignment} WHERE id=? AND ${guard} RETURNING id`,
-          ...(action==="unlink" ? [auth.issuer] : []),id,...args);
+          ...(action==="unlink" ? [issuer] : []),id,...args);
       } else {
         const role = field(data,"role",5,true);
         const active = !id && data.active === undefined ? true : data.active;
         if (!["owner","staff"].includes(role) || typeof active !== "boolean") fail(400,"職員設定が不正です。");
-        const email = field(data,"email",254,true).toLowerCase();
+        const email = field(data,"email",254).toLowerCase();
         const [local,domain,...extra] = email.split("@");
-        if (extra.length || !domain?.includes(".") || local.length>64 ||
+        if (email && (extra.length || !domain?.includes(".") || local.length>64 ||
             !/^[a-z0-9!#$%&'*+/=?^_\x60{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_\x60{|}~-]+)*$/.test(local) ||
-            domain.split(".").some(label=>!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
+            domain.split(".").some(label=>!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))))
           fail(400,"メールアドレスを確認してください。");
         const subject = data.subject === undefined ? null : field(data,"subject",255,true);
-        const values = [email,field(data,"display_name",100,true),role,Number(active)];
+        // Legacy NOT NULL UNIQUE column. A non-address cannot match an Access email.
+        const values = [id && data.email===undefined ? null : email || "no-email:"+crypto.randomUUID(),field(data,"display_name",100,true),role,Number(active)];
         action = (id ? "change_" : "register_")+role+(active ? "_active":"_inactive");
         change = id
-          ? sql(`UPDATE OR IGNORE staff SET email=?,display_name=?,role=?,active=?,
+          ? sql(`UPDATE OR IGNORE staff SET email=coalesce(?,email),display_name=?,role=?,active=?,
               issuer=CASE WHEN ? IS NULL THEN issuer ELSE ? END,subject=coalesce(?,subject)
-              WHERE id=? AND ${guard} RETURNING id`,...values,subject,auth.issuer,subject,id,...args)
-          : sql(`INSERT OR IGNORE INTO staff(email,display_name,role,active,issuer,subject)
-              SELECT ?,?,?,?,?,? WHERE ${guard} RETURNING id`,...values,auth.issuer,subject,...args);
+              WHERE id=? AND ${guard} RETURNING id`,...values,subject,issuer,subject,id,...args)
+          : sql(`INSERT OR IGNORE INTO staff(email,display_name,role,active,issuer,subject,login_id,password_hash)
+              SELECT ?,?,?,?,?,?,?,? WHERE ${guard} RETURNING id`,...values,email ? issuer : null,subject,
+              loginId(data.login_id),await passwordHash(data.password),...args);
       }
       const [result] = await db.batch([
         change,
@@ -188,7 +222,7 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity, bu
           VALUES(?,?,'staff',CASE WHEN changes()=1 THEN coalesce(?,last_insert_rowid()) ELSE ? END,
           CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`, user.id,action,id,id)
       ]);
-      if (!result.results.length) fail(409,"メールアドレスの重複または職員台帳の変更を確認してください。");
+      if (!result.results.length) fail(409,"スタッフID・メールアドレスの重複または職員台帳の変更を確認してください。");
       return json(result.results[0]);
     }
     fail(405,"操作が不正です。");
@@ -278,9 +312,26 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Identity, bu
 }
 
 async function handle(req: Request, env: Env) {
+  const url = new URL(req.url), path = url.pathname;
+  if (path.startsWith("/api/") && req.method!=="GET" &&
+      (req.headers.get("Origin")!==url.origin || req.headers.get("X-Karte")!=="1"))
+    fail(403,"送信元を確認できません。");
+  if (req.method==="GET" && path==="/login") return loginPage();
+  if (req.method==="POST" && path==="/api/v1/login") return login(req,env.DB,await body(req));
+  const tokenHash = await sessionHash(req);
+  if (req.method==="POST" && path==="/api/v1/logout") return logout(env.DB,tokenHash);
+  if (req.method==="GET" && ["/login.js","/login.css"].includes(path)) return env.ASSETS.fetch(req);
+  if (tokenHash) {
+    const user = await env.DB.prepare(`SELECT id,display_name,role,login_id FROM staff JOIN sessions ON staff_id=id
+      WHERE token_hash=? AND expires>unixepoch() AND active=1`).bind(tokenHash).first<Staff>();
+    if (user) return authorized(req,env,user,{tokenHash});
+  }
   const auth = await identity(req, env);
-  if (!auth) fail(401,"認証が必要です。");
-  const lookup = env.DB.prepare("SELECT id,display_name,role FROM staff WHERE email=? AND issuer=? AND subject=? AND active=1")
+  if (!auth) {
+    if (req.method==="GET" && ["/","/index.html"].includes(path)) return loginPage();
+    fail(401,"認証が必要です。");
+  }
+  const lookup = env.DB.prepare("SELECT id,display_name,role,login_id FROM staff WHERE email=? AND issuer=? AND subject=? AND active=1")
     .bind(auth.email,auth.issuer,auth.subject);
   let user = await lookup.first<Staff>();
   if (!user) {
@@ -313,13 +364,17 @@ async function handle(req: Request, env: Env) {
     }
     fail(403,message);
   }
+  return authorized(req,env,user,auth);
+}
+
+async function authorized(req: Request,env: Env,user: Staff,auth: Principal) {
   const path = new URL(req.url).pathname;
   if (path.startsWith("/api/v1/")) {
     try { return await api(req,env.DB,user,auth,env.IMAGES); }
     catch (e) {
       const status = e instanceof Response ? e.status : 500;
       if (status !== 409) {
-        const area = path.startsWith("/api/v1/images") ? "images" : path === "/api/v1/staff" ? "staff" : path.startsWith("/api/v1/deletions") ? "deletion_jobs"
+        const area = path.startsWith("/api/v1/images") ? "images" : (path === "/api/v1/staff" || path === "/api/v1/me/password") ? "staff" : path.startsWith("/api/v1/deletions") ? "deletion_jobs"
           : path.startsWith("/api/v1/visit-options") ? "visit_options" : path.includes("/visits") ? "visits" : "customers";
         const op = ["GET","POST","PUT","DELETE"].includes(req.method) ? req.method : "other";
         const target = /^\/api\/v1\/customers\/([1-9]\d*)(?:\/visits(?:\/([1-9]\d*))?)?(?:\/delete-preview)?$/.exec(path);
