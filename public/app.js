@@ -258,6 +258,12 @@ function staffAdmin() {
       }));
       if (member.login_id) controls.prepend(button("ID変更",()=>credentials(member,refresh,true)));
       if (access && email && !invited) controls.append(control("紐付け解除","unlink","\n旧セッションの失効を確認してください。次の有効なログインで再び紐付きます。"));
+      controls.append(button("削除",async()=>{
+        const login = member.login_id || "未設定（内部ID "+id+"）";
+        if (!confirm(display_name+" さん（スタッフID　"+login+"）を削除しますか？\n全端末でログアウトします。この操作は取り消せません。")) return;
+        await api("/staff","POST",{id,action:"delete"});
+        await refresh();
+      },"danger"));
       card.append(controls);
       return card;
     }));

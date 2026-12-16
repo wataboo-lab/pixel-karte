@@ -1,3 +1,4 @@
+import { deletedStaff, eraseStaff, eraseCredentials } from "./staff.ts";
 import { imageApi, withImages } from "./images.ts";
 import { deletion, finish } from "./deletion.ts";
 import { accessIdentity, identity, type Env, staffGuard, type Principal } from "./auth.ts";
@@ -142,7 +143,7 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
         name,await passwordHash(data.password),user.id,previous,name,...args),
       sql("INSERT INTO audit_events(actor_id,action,target_type,target_id,result) SELECT ?,'password','staff',?,'ok' WHERE changes()=1",user.id,user.id)
     ]);
-    if (!result.results.length) fail(409,"IDの重複または職員設定を確認してください。");
+    if (!result.results.length) fail(409,"IDの重複またはスタッフ設定を確認してください。");
     return logout(db,null);
   }
   if (path==="/images" || path.startsWith("/images/")) return imageApi(req,db,sql,bucket,user,path);
@@ -193,7 +194,7 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
       return json((await sql("SELECT id,customer_id,visit_id,affected FROM deletion_jobs WHERE completed_at IS NULL ORDER BY id LIMIT 50").all()).results);
     if (path === "/staff" && method === "GET") {
       const [rows] = await db.batch<Body>([
-        sql("SELECT id,display_name,login_id,CASE WHEN instr(email,'@')>0 THEN email ELSE '' END email,role,active,subject IS NULL AS invited FROM staff ORDER BY id"),
+        sql(`SELECT id,display_name,login_id,CASE WHEN instr(email,'@')>0 THEN email ELSE '' END email,role,active,subject IS NULL AS invited FROM staff WHERE NOT (${deletedStaff}) ORDER BY id`),
         sql("INSERT INTO audit_events(actor_id,action,target_type,result) VALUES(?,'list','staff','ok')",user.id)
       ]);
       return json(rows.results.map(row=>({...row,active:!!row.active,invited:!!row.invited})));
@@ -205,16 +206,24 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
       const {guard,args} = staffGuard(user.id,auth);
       const issuer = "issuer" in auth ? auth.issuer : null;
       let change: D1PreparedStatement, action: string;
-      if (id && data.action==="credentials") {
+      const target = `id=? AND NOT (${deletedStaff})`;
+      if (id && data.action==="delete") {
+        action = "delete";
+        // Recheck the acting owner and the remaining owner in the same write.
+        change = sql(`UPDATE staff SET ${eraseStaff},${eraseCredentials}
+          WHERE ${target} AND ${guard} AND (role!='owner' OR active=0 OR EXISTS (
+            SELECT 1 FROM staff AS other WHERE other.id<>staff.id AND other.active=1 AND other.role='owner'
+          )) RETURNING id`,id,...args);
+      } else if (id && data.action==="credentials") {
         const name = loginId(data.login_id);
         action = data.password===undefined ? "change_id" : "reset_password";
         const hash = data.password===undefined ? null : await passwordHash(data.password);
         change = sql(`UPDATE OR IGNORE staff SET login_id=?,password_hash=coalesce(?,password_hash)
-          WHERE id=? AND (password_hash IS NOT NULL OR ? IS NOT NULL) AND ${guard} RETURNING id`,
+          WHERE ${target} AND (password_hash IS NOT NULL OR ? IS NOT NULL) AND ${guard} RETURNING id`,
           name,hash,id,hash,...args);
       } else if (id && data.action==="email") {
         action = "register_email";
-        change = sql(`UPDATE OR IGNORE staff SET email=? WHERE id=? AND instr(email,'@')=0 AND ${guard} RETURNING id`,
+        change = sql(`UPDATE OR IGNORE staff SET email=? WHERE ${target} AND instr(email,'@')=0 AND ${guard} RETURNING id`,
           staffEmail(data,true),id,...args);
       } else if (data.action !== undefined) {
         const actions = new Map([
@@ -223,14 +232,14 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
         ]);
         action = field(data,"action",10,true);
         const assignment = actions.get(action);
-        if (!id || !assignment) fail(400,"職員操作が不正です。");
+        if (!id || !assignment) fail(400,"スタッフ操作が不正です。");
         const emailGuard = action==="promote" ? " AND instr(email,'@')>1" : "";
-        change = sql(`UPDATE staff SET ${assignment} WHERE id=?${emailGuard} AND ${guard} RETURNING id`,
+        change = sql(`UPDATE staff SET ${assignment} WHERE ${target}${emailGuard} AND ${guard} RETURNING id`,
           ...(action==="unlink" ? [issuer] : []),id,...args);
       } else {
         const role = field(data,"role",5,true);
         const active = !id && data.active === undefined ? true : data.active;
-        if (!["owner","staff"].includes(role) || typeof active !== "boolean") fail(400,"職員設定が不正です。");
+        if (!["owner","staff"].includes(role) || typeof active !== "boolean") fail(400,"スタッフ設定が不正です。");
         const email = staffEmail(data,role==="owner");
         const subject = data.subject === undefined ? null : field(data,"subject",255,true);
         // Legacy NOT NULL UNIQUE column. A non-address cannot match an Access email.
@@ -239,7 +248,7 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
         change = id
           ? sql(`UPDATE OR IGNORE staff SET email=coalesce(?,email),display_name=?,role=?,active=?,
               issuer=CASE WHEN ? IS NULL THEN issuer ELSE ? END,subject=coalesce(?,subject)
-              WHERE id=? AND ${guard} RETURNING id`,...values,subject,issuer,subject,id,...args)
+              WHERE ${target} AND ${guard} RETURNING id`,...values,subject,issuer,subject,id,...args)
           : sql(`INSERT OR IGNORE INTO staff(email,display_name,role,active,issuer,subject,login_id,password_hash)
               SELECT ?,?,?,?,?,?,?,? WHERE ${guard} RETURNING id`,...values,email ? issuer : null,subject,
               loginId(data.login_id),await passwordHash(data.password),...args);
@@ -250,8 +259,9 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
           VALUES(?,?,'staff',CASE WHEN changes()=1 THEN coalesce(?,last_insert_rowid()) ELSE ? END,
           CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`, user.id,action,id,id)
       ]);
+      if (!result.results.length && action==="delete") fail(409,"削除できませんでした。スタッフ一覧を再読み込みしてください。");
       if (!result.results.length && action==="promote") fail(400,"オーナーに変更する前にメールアドレスを登録してください。");
-      if (!result.results.length) fail(409,"スタッフID・メールアドレスの重複または職員台帳の変更を確認してください。");
+      if (!result.results.length) fail(409,"スタッフID・メールアドレスの重複またはスタッフ台帳の変更を確認してください。");
       return json(result.results[0]);
     }
     fail(405,"操作が不正です。");
@@ -336,7 +346,7 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
     VALUES(?,?,?,CASE changes() WHEN 0 THEN ? ELSE coalesce(?,last_insert_rowid()) END,?,CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`,
     user.id,create ? "create" : "update",table,id,id,child ? parent : null);
   const [result] = await db.batch<Body>([mutation,log]);
-  if (!result.results.length) fail(409,"他の職員が更新または削除しました。再読み込みしてください。");
+  if (!result.results.length) fail(409,"他のスタッフが更新または削除しました。再読み込みしてください。");
   return json(child ? readVisit(result.results[0]) : result.results[0], { status: create ? 201 : 200 });
 }
 
@@ -401,13 +411,13 @@ async function handle(req: Request, env: Env) {
   }
   if (!user) {
     await env.DB.prepare("INSERT INTO access_events(action,result) VALUES(?,?)").bind("staff_lookup","denied").run();
-    const message = "このメールアドレスは有効な職員として登録されていません。店長に登録を依頼してください。";
+    const message = "このメールアドレスは有効なスタッフとして登録されていません。店長に登録を依頼してください。";
     if (req.method === "GET" && ["/", "/index.html"].includes(new URL(req.url).pathname)) {
       return new Response(`<!doctype html>
 <html lang="ja">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>職員登録の確認 | Pixelカルテ</title>
+<title>スタッフ登録の確認 | Pixelカルテ</title>
 <main>
   <h1>Pixelカルテ</h1>
   <p>${message}</p>

@@ -58,6 +58,7 @@ test("0005の認証情報と画像メタデータ・顧客項目・来店・共�
   }
   const base=["0001_initial","0002_stage1","0003_fields","0004_images","0005_password"].map(name=>readFileSync("migrations/"+name+".sql","utf8")).join("\n")+`
     INSERT INTO staff(email,role,display_name,login_id,password_hash) VALUES('demo@example.test','owner','架空','demo','dummy-hash');
+    INSERT INTO staff(email,role,display_name,login_id,password_hash) VALUES('other@example.test','staff','架空 新人','other','old-hash');
     INSERT INTO sessions VALUES('dummy-token-hash',1,9999999999);
     UPDATE store_identity SET id='dummy';
     INSERT INTO customers(name,kana,email,phone,address,memo,gender,birth_date,postal_code,legacy_code,allergy,allergy_note)
@@ -70,13 +71,15 @@ test("0005の認証情報と画像メタデータ・顧客項目・来店・共�
     INSERT INTO images(object_key,kind,visit_id,photo_id,bytes,width,height,state)
       VALUES('dummy-layer','annotation',1,1,65,100,50,'active');`;
   writeFileSync(path("old"),base);
-  writeFileSync(path("new"),base+"DELETE FROM visit_options WHERE id=1; DELETE FROM images WHERE id=2;");
+  writeFileSync(path("new"),base+"UPDATE staff SET email='deleted:2',active=0 WHERE id=2; DELETE FROM visit_options WHERE id=1; DELETE FROM images WHERE id=2;");
   run("backup",path("old"),path("old.log"),path("old.enc"));
   const latest=run("backup",path("new"),path("new.log"),path("new.enc"));
-  assert.deepEqual(run("restore",path("old.enc"),path("new.log"),path("out"),latest.journal).counts,[1,1,1,0,1,2]);
+  assert.deepEqual(run("restore",path("old.enc"),path("new.log"),path("out"),latest.journal).counts,[1,1,2,0,1,2]);
   const db=new DatabaseSync(path("out"));
   assert.equal(db.prepare("SELECT count(*) n FROM sessions").get().n,0);
-  assert.equal(db.prepare("SELECT password_hash FROM staff WHERE active=0").get().password_hash,"dummy-hash");
+  assert.equal(db.prepare("SELECT password_hash FROM staff WHERE active=0 AND id=1").get().password_hash,"dummy-hash");
+  assert.deepEqual(Object.values(db.prepare("SELECT email,display_name,login_id,password_hash FROM staff WHERE id=2").get()),
+    ["deleted:2","削除済み",null,null]);
   assert.deepEqual(Object.values(db.prepare("SELECT legacy_code,allergy,allergy_note,gender,birth_date,postal_code FROM customers").get()),
     ["001","has","架空成分","女性","2000-01-01","000-0000"]);
   assert.deepEqual(Object.values(db.prepare("SELECT courses,retail_items,course_price,retail_price FROM visits").get()),['["架空"]','["商品"]',0,null]);

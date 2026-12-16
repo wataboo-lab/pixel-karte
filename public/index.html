@@ -35,7 +35,7 @@
     <p role="status"></p>
   </form>
   <form method="post" id="invite" autocomplete="off">
-    <h2>職員を追加</h2>
+    <h2>スタッフを追加</h2>
     <label>名前<input name="display_name" maxlength="100" required></label>
     <label>スタッフID<input name="login_id" placeholder="半角英数字・記号 - _ ." minlength="3" maxlength="32" autocapitalize="none" required></label>
     <label>初期パスワード<input name="password" type="password" autocomplete="new-password" placeholder="8文字以上" minlength="8" required></label>
@@ -48,7 +48,7 @@
   <p>スタッフにこのURLと、発行したID・初期パスワードを渡してください。</p>
   <div class="row login-url-row"><input id="login-url" readonly aria-label="ログイン用URL"><button id="copy-login-url" type="button">コピー</button></div>
   <p role="status" id="copy-status"></p>
-  <h2>職員一覧</h2>
+  <h2>スタッフ一覧</h2>
   <div id="staff-list"></div>
 </div>
 <main>
@@ -79,7 +79,7 @@
     <label>スタッフID<input name="login_id" minlength="3" maxlength="32" autocapitalize="none" required></label>
     <label>現在のパスワード<input type="password" name="current_password" autocomplete="current-password" required></label>
     <label>新しいパスワード<input type="password" name="password" placeholder="8文字以上" autocomplete="new-password" minlength="8" required></label>
-    <small>変更すると、対象の職員は全端末で再ログインが必要です。</small>
+    <small>変更すると、対象のスタッフは全端末で再ログインが必要です。</small>
     <p role="alert"></p>
     <div class="row"><button type="button">キャンセル</button><button class="primary">保存する</button></div>
   </form>

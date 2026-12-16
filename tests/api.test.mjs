@@ -111,7 +111,7 @@ test("共有、かな検索、採番、ページング、競合、来店、削�
   assert.doesNotMatch(JSON.stringify(logs),/架空|example.test/);
 });
 
-test("未登録・無効の職員には同じ案内とログアウトだけを表示する",async()=>{
+test("未登録・無効のスタッフには同じ案内とログアウトだけを表示する",async()=>{
   const {DB}=fixture();
   let first;
   for (const user of ["unknown","inactive"]) {
@@ -122,7 +122,7 @@ test("未登録・無効の職員には同じ案内とログアウトだけを�
       const html=await res.text();
       assert.match(html,/店長に登録を依頼してください/);
       assert.match(html,/<a href="\/cdn-cgi\/access\/logout">ログアウト<\/a>/);
-      assert.doesNotMatch(html,/@|職員一覧|<script/);
+      assert.doesNotMatch(html,/@|スタッフ一覧|<script/);
       first ??= html;
       assert.equal(html,first);
     }
@@ -365,7 +365,7 @@ async function imageFixture() {
   return {files,IMAGES,db,r,image};
 }
 const photo="?kind=photo&visit=1", layer="?kind=annotation&visit=1&photo=1", memo="?kind=memo&visit=1";
-test("画像は有効な職員限定、形式・EXIF・寸法・実バイトと店舗容量を検査",async()=>{
+test("画像は有効なスタッフ限定、形式・EXIF・寸法・実バイトと店舗容量を検査",async()=>{
   const {image,db,files,r}=await imageFixture();
   await image(photo,415,png,"staff","image/jpeg");
   await image(photo,415,jpeg.subarray(0,30));
@@ -530,7 +530,7 @@ test("招待は同じ発行元・メールの初回のみ紐付き、解除ま�
   assert.equal(count(),2);
 });
 
-test("職員一覧と操作はオーナー限定、招待中のオーナーがいても最後の本人を保護",async()=>{
+test("スタッフ一覧と操作はオーナー限定、招待中のオーナーがいても最後の本人を保護",async()=>{
   const {request:r,db}=fixture();
   await r("staff","/staff","GET",undefined,403);
   await r("staff","/staff","POST",{id:1,action:"disable"},403);
@@ -549,7 +549,7 @@ test("職員一覧と操作はオーナー限定、招待中のオーナーが�
   assert.equal(db.prepare("SELECT count(*) n FROM staff WHERE role='owner' AND active=1 AND subject IS NOT NULL").get().n,1);
 });
 
-test("職員の入力検証、重複拒否、主体の保持、解除による削除確認の失効",async()=>{
+test("スタッフの入力検証、重複拒否、主体の保持、解除による削除確認の失効",async()=>{
   const {db,request:r}=fixture();
   const post=(data,status)=>r("owner","/staff","POST",data,status);
   const data={login_id:"other",password:"test-password",display_name:"架空 代理",role:"owner",email:"other@example.test"};
@@ -722,7 +722,7 @@ test("オーナーの追加・変更・昇格にはメールが必要",async()=>
   await post({...data,id,active:true,email:" "},400);
 });
 
-test("店名はオーナーのみ更新でき、全職員とログイン画面に反映される",async()=>{
+test("店名はオーナーのみ更新でき、全スタッフとログイン画面に反映される",async()=>{
   const {db,DB,request:r}=fixture();
   const path="/settings", data={shop_name:" <b>架空美容室</b> & "};
   assert.equal((await r("staff","/me")).shop_name,"");
@@ -747,4 +747,49 @@ test("店名はオーナーのみ更新でき、全職員とログイン画面�
   await r("owner",path,"POST",{shop_name:"  "});
   assert.equal((await r("staff","/me")).shop_name,"");
   assert.equal(db.prepare("SELECT count(*) n FROM audit_events WHERE target_type='settings' AND action='update' AND result='ok'").get().n,3);
+});
+
+test("スタッフ削除で全端末を失効し、履歴を保持して同じIDとメールを再登録できる",async()=>{
+  const {db,request,send,login}=passwordFixture();
+  const post=(data,status)=>request("owner","/staff","POST",data,status);
+  const data={display_name:"架空 新人",role:"staff",login_id:"demo-1",email:"new@example.test",password:crypto.randomUUID()};
+  const {id}=await post(data);
+  const first=await login(data), second=await login(data);
+  const customer=await (await send("/customers",{name:"架空"},first,201)).json();
+  const path="/customers/"+customer.id+"/visits";
+  const visit=await (await send(path,{visited_at:"2026-01-01T00:00:00Z"},second,201)).json();
+  await send("/staff",{id:2,action:"delete"},first,403);
+  await post({id,action:"delete"});
+  assert.ok(!(await request("owner","/staff")).some(row=>row.id===id));
+  assert.equal(db.prepare("SELECT count(*) n FROM sessions WHERE staff_id=?").get(id).n,0);
+  for (const cookie of [first,second]) await send("/me",undefined,cookie,401);
+  await send("/login",data,"",401);
+  const row=db.prepare("SELECT * FROM staff WHERE id=?").get(id);
+  assert.equal(row.active,0);
+  assert.equal(row.display_name,"削除済み");
+  assert.equal(row.email,"deleted:"+id);
+  for (const key of ["password_hash","login_id","issuer","subject"]) assert.equal(row[key],null);
+  assert.ok(db.prepare("SELECT 1 FROM audit_events WHERE actor_id=1 AND action='delete' AND target_type='staff' AND target_id=? AND result='ok'").get(id));
+  assert.ok(db.prepare("SELECT 1 FROM audit_events WHERE actor_id=? AND target_type='visits'").get(id));
+  assert.equal((await request("owner",path+"/"+visit.id)).id,visit.id);
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
+  for (const action of ["enable","delete","unlink"]) await post({id,action},409);
+  await post({...data,id,active:true},409);
+  const replacement=await post(data);
+  assert.notEqual(replacement.id,id);
+  assert.equal((await (await send("/me",undefined,await login(data))).json()).id,replacement.id);
+  await send("/me",undefined,first,401);
+});
+
+test("最後の有効なオーナーは削除不可、複数でも自分は削除不可",async()=>{
+  const {db,request}=fixture();
+  const post=(data,status)=>request("owner","/staff","POST",data,status);
+  db.exec("UPDATE staff SET role='owner' WHERE active=0");
+  await post({id:1,action:"delete"},403);
+  assert.equal(db.prepare("SELECT count(*) n FROM staff WHERE active=1 AND role='owner'").get().n,1);
+  const {id}=await post({display_name:"架空",role:"owner",email:"other@example.test",login_id:"other",password:crypto.randomUUID()});
+  await post({id:1,action:"delete"},403);
+  await post({id,action:"delete"});
+  await post({id:3,action:"delete"});
+  assert.deepEqual((await request("owner","/staff")).map(row=>row.id),[1,2]);
 });

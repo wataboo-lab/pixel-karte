@@ -1,3 +1,4 @@
+import { deletedStaff, eraseStaff, eraseCredentials } from "../src/staff.ts";
 // Node 24. Only trusted, store-controlled D1 SQL dumps. No network or cloud credentials.
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync,writeFileSync,realpathSync,statSync } from "node:fs";
@@ -38,7 +39,8 @@ function ledger(db) {
   const seq=db.prepare("SELECT name,seq FROM sqlite_sequence WHERE name IN ('customers','visits','staff','deletion_jobs','visit_options','images')").all();
   const options=hasOptions(db) ? db.prepare("SELECT id FROM visit_options").all().map(row=>row.id) : undefined;
   const images=hasImages(db) ? db.prepare("SELECT object_key FROM visible_images").all().map(row=>row.object_key) : undefined;
-  return {store:stores[0].id,deleted,seq,options,images};
+  const removedStaff=db.prepare(`SELECT id FROM staff WHERE ${deletedStaff}`).all().map(row=>row.id);
+  return {store:stores[0].id,deleted,seq,options,images,removedStaff};
 }
 function verify(db) {
   check(db.prepare("PRAGMA integrity_check").get().integrity_check==="ok");
@@ -66,6 +68,11 @@ function replay(db,current) {
   db.exec("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; BEGIN; DELETE FROM deletion_checks; UPDATE staff SET active=0;");
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get())
     db.exec("DELETE FROM sessions; DELETE FROM login_attempts;");
+  const removedStaff=new Set(current.removedStaff ?? []);
+  check(old.removedStaff.every(id=>removedStaff.has(id)));
+  const passwords=db.prepare("SELECT 1 FROM pragma_table_info('staff') WHERE name='password_hash'").get();
+  const erase=db.prepare(`UPDATE staff SET ${eraseStaff}${passwords ? ","+eraseCredentials : ""} WHERE id=?`);
+  for (const id of removedStaff) erase.run(id);
   if (old.images) {
     check(Array.isArray(current.images));
     const retained=new Set(current.images);

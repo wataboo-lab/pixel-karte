@@ -6,6 +6,7 @@ import {runInNewContext} from "node:vm";
 function node() {
   return {
     children:[],append(...items){this.children.push(...items)},
+    prepend(...items){this.children.unshift(...items)},
     replaceChildren(...items){this.children=items},
     reset(){this.cleared=true},close(){this.open=false},showModal(){this.open=true},
     setAttribute(){},dataset:{}
@@ -20,7 +21,7 @@ async function tab(channels=[], fetch, confirm=()=>false) {
   const events={};
   const state={status:200};
   const context={
-    window:{addEventListener(name,fn){events[name]=fn}},
+    window:{scrollTo(){},addEventListener(name,fn){events[name]=fn}},
     document:{body:node(),createElement:node,querySelector:get,querySelectorAll:()=>[],
       addEventListener(name,fn){events[name]=fn}},
     location:{assign(path){state.path=path}},
@@ -152,7 +153,7 @@ test("来店編集で改行入り旧コースを保持し、複数物販・0円�
   assert.equal(state.saved.retail_price,null);
 });
 
-test("職員管理で本人のメール未登録も警告し、オーナー追加時だけメール必須",async()=>{
+test("スタッフ管理で本人のメール未登録も警告し、オーナー追加時だけメール必須",async()=>{
   const {get}=await tab([],async path=>Response.json(
     path.endsWith("/me") ? {id:1,role:"owner"} :
     path.endsWith("/staff") ? [{id:1,role:"owner",active:true,email:"",display_name:"架空"}] :
@@ -186,4 +187,30 @@ test("店名保存で見出しが更新され、スタッフにも初回・復�
   assert.equal(owner.get("#shop-name").textContent,"<b>架空</b>");
   await staff.context.verify();
   assert.equal(staff.get("#shop-name").textContent,"<b>架空</b>");
+});
+
+test("設定のスタッフ削除は名前・IDと取り消し不可を確認し、承認後だけ一覧を更新する",async()=>{
+  const me={id:1,role:"owner",active:true,display_name:"架空 店長"};
+  const members=[me,{id:2,role:"staff",active:true,display_name:"架空 新人",login_id:"demo-2"}];
+  const messages=[],posts=[];
+  const {get}=await tab([],async(path,options)=>{
+    if (path.endsWith("/staff")) {
+      if (options.method==="GET") return Response.json(members);
+      posts.push(JSON.parse(options.body));
+      return Response.json(members.pop());
+    }
+    return Response.json(path.endsWith("/me") ? me : path.endsWith("/deletions") ? [] : {items:[]});
+  },message=>messages.push(message)===2);
+  await get(".account").children.find(b=>b.textContent==="設定").onclick();
+  const roster=get("#staff-list");
+  const controls=i=>roster.children[i].children.at(-1).children;
+  assert.ok(!controls(0).some(b=>b.textContent==="削除"));
+  assert.ok(controls(1).some(b=>b.textContent==="無効化"));
+  const remove=controls(1).find(b=>b.textContent==="削除");
+  await remove.onclick();
+  assert.match(messages[0],/架空 新人.*demo-2.*取り消せません/s);
+  assert.equal(posts.length,0);
+  await remove.onclick();
+  assert.deepEqual(posts,[{id:2,action:"delete"}]);
+  assert.equal(roster.children.length,1);
 });
