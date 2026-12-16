@@ -201,7 +201,7 @@ function staffAdmin() {
   const roleInput = $("#invite select"), emailInput = $("#invite input[name=email]");
   roleInput.onchange = () => { emailInput.required = roleInput.value==="owner"; };
   form.onreset = () => { emailInput.required = false; };
-  const entry = button("職員管理",async()=>{
+  const entry = button("設定",async()=>{
     await refresh();
     input.value = $("#shop-name").textContent;
     status.textContent = "";
@@ -248,7 +248,7 @@ function staffAdmin() {
         });
       }
       const controls = row(active ? control("無効化","disable") : control("再有効化","enable"),
-        role==="owner" ? control("スタッフに変更","demote") : control("オーナーに変更","promote","\n職員管理と削除が可能になります。"));
+        role==="owner" ? control("スタッフに変更","demote") : control("オーナーに変更","promote","\n設定変更と削除が可能になります。"));
       controls.prepend(button(member.login_id ? "パスワード再設定" : "ID・パスワード設定",()=>credentials(member,refresh)));
       if (!email) controls.append(button("メール登録",async()=>{
         const address = prompt(display_name+" さん本人のメールアドレスを入力してください。")?.trim();
@@ -264,7 +264,7 @@ function staffAdmin() {
   }
   form.onsubmit = run(async()=>{
     const data = Object.fromEntries(new FormData(form));
-    if (data.role==="owner" && !confirm("職員管理と削除ができるオーナーとして追加しますか？")) return;
+    if (data.role==="owner" && !confirm("設定変更と削除ができるオーナーとして追加しますか？")) return;
     const submit = $("#invite button");
     submit.disabled = true;
     notice.textContent = "";

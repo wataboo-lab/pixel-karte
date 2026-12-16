@@ -157,7 +157,7 @@ test("職員管理で本人のメール未登録も警告し、オーナー追�
     path.endsWith("/me") ? {id:1,role:"owner"} :
     path.endsWith("/staff") ? [{id:1,role:"owner",active:true,email:"",display_name:"架空"}] :
     path.endsWith("/deletions") ? [] : {items:[]}));
-  await get(".account").children.find(b=>b.textContent==="職員管理").onclick();
+  await get(".account").children.find(b=>b.textContent==="設定").onclick();
   assert.ok(get("#staff-list").children[0].children.some(el=>el.textContent?.includes("メール未登録")));
   const role=get("#invite select");
   for (const value of ["owner","staff"]) {
@@ -180,7 +180,7 @@ test("店名保存で見出しが更新され、スタッフにも初回・復�
   const staff=await open("staff"), owner=await open("owner");
   assert.equal(staff.get("#shop-name").textContent,shop_name);
   assert.equal(staff.get("#shop-settings").onsubmit,undefined);
-  assert.ok(!staff.get(".account").children.some(b=>b.textContent==="職員管理"));
+  assert.ok(!staff.get(".account").children.some(b=>b.textContent==="設定"));
   owner.get("#shop-settings input").value="<b>架空</b>";
   await owner.get("#shop-settings").onsubmit();
   assert.equal(owner.get("#shop-name").textContent,"<b>架空</b>");
