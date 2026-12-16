@@ -39,15 +39,29 @@ export async function logout(db: D1Database, hash: string|null) {
   return Response.json({},{headers:{"Set-Cookie":cookie("")}});
 }
 
+function attempts(db:D1Database) {
+  const sql = (s:string,...args:unknown[])=>db.prepare(s).bind(...args);
+  const reserve = (k:string,max:number) => sql(`INSERT INTO login_attempts VALUES(?,1,unixepoch()+900)
+    ON CONFLICT(key) DO UPDATE SET attempts=attempts+1,until_at=unixepoch()+900
+    WHERE attempts<? RETURNING attempts`,k,max);
+  return {sql,reserve};
+}
+
+export async function reserveReset(db:D1Database,id:number) {
+  const {sql,reserve} = attempts(db);
+  const [,attempt] = await db.batch([
+    sql("DELETE FROM login_attempts WHERE until_at<=unixepoch()"),
+    reserve(await digest("owner-reset:"+id),5)
+  ]);
+  return attempt.results.length > 0;
+}
+
 // Reserve attempts before PBKDF2 so parallel requests cannot bypass the limit.
 export async function authenticate(req: Request, db: D1Database, id: unknown, password: unknown) {
   const name = typeof id==="string" && /^[A-Za-z0-9_.-]{3,32}$/.test(id) ? id : "";
   const ip = await digest("ip:"+ (req.headers.get("CF-Connecting-IP") || "local"));
   const key = await digest("id:"+name.toLowerCase());
-  const sql = (s:string,...args:unknown[])=>db.prepare(s).bind(...args);
-  const reserve = (k:string,max:number) => sql(`INSERT INTO login_attempts VALUES(?,1,unixepoch()+900)
-    ON CONFLICT(key) DO UPDATE SET attempts=attempts+1,until_at=unixepoch()+900
-    WHERE attempts<? RETURNING attempts`,k,max);
+  const {sql,reserve} = attempts(db);
   const [,address] = await db.batch([
     sql("DELETE FROM login_attempts WHERE until_at<=unixepoch()"),reserve(ip,30)
   ]);

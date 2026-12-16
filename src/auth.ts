@@ -7,13 +7,13 @@ export interface Env {
   DEV_USER_EMAIL?: string;
   ACCESS_ISSUER?: string;
   ACCESS_AUD?: string;
+  OWNER_RESET_AUD?: string;
 }
 
 let keys: ReturnType<typeof createRemoteJWKSet> | undefined;
 let keyIssuer = "";
 
 export async function identity(req: Request, env: Env) {
-  const { ACCESS_ISSUER: issuer, ACCESS_AUD: audience } = env;
   const url = new URL(req.url);
   if (url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname)
       && env.DEV_USER_EMAIL) {
@@ -21,9 +21,16 @@ export async function identity(req: Request, env: Env) {
     return { email, issuer: "local", subject: email };
   }
 
+  return accessIdentity(req,env,false);
+}
+
+export async function accessIdentity(req: Request, env: Env, reset: boolean) {
+  const issuer = env.ACCESS_ISSUER;
+  const audience = reset ? env.OWNER_RESET_AUD : env.ACCESS_AUD;
+  if (env.OWNER_RESET_AUD && env.OWNER_RESET_AUD === env.ACCESS_AUD) return null;
   const token = req.headers.get("Cf-Access-Jwt-Assertion");
   const email = req.headers.get("Cf-Access-Authenticated-User-Email")?.toLowerCase();
-  if (!token || !email || !issuer || !audience || audience === "replace-with-application-aud"
+  if (!token || (!reset && !email) || !issuer || !audience || audience === "replace-with-application-aud"
       || !/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer)) return null;
   if (!keys || keyIssuer !== issuer) {
     keys = createRemoteJWKSet(new URL("/cdn-cgi/access/certs", issuer));
@@ -33,9 +40,11 @@ export async function identity(req: Request, env: Env) {
     const { payload } = await jwtVerify(token, keys, {
       issuer, audience, algorithms: ["RS256"], requiredClaims: ["exp", "sub", "email"]
     });
-    if (typeof payload.email !== "string" || payload.email.toLowerCase() !== email ||
+    if (!reset && env.OWNER_RESET_AUD && [payload.aud].flat().includes(env.OWNER_RESET_AUD)) return null;
+    if (typeof payload.email !== "string" || !payload.email.includes("@") ||
+        (email !== undefined && payload.email.toLowerCase() !== email) ||
         typeof payload.sub !== "string" || !payload.sub.trim()) return null;
-    return { email, issuer, subject: payload.sub };
+    return { email:payload.email.toLowerCase(), issuer, subject: payload.sub };
   } catch {
     return null;
   }

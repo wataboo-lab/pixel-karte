@@ -8,7 +8,7 @@
 
 通常は店舗のURLでスタッフIDとパスワードを入力します。IDは半角英数字・ハイフン・アンダースコア・ピリオドの3〜32文字で、店舗内では大文字と小文字を区別せず一意です。パスワードは8文字以上で、他のサービスと使い回さないでください。保存するのはランダムなソルトとPBKDF2-HMAC-SHA256（10万回）の結果です。
 
-**既存店舗では先にAccessを残したまま移行します。** [退避・復旧手順](docs/operations.md)を確認し、店主承認後に0005と新版を適用します。オーナーは従来のAccessで入り「ID・パスワード設定」で自分の資格を登録します。別のブラウザで店舗の `/login` を開き、新しいIDで職員管理に入れることを確認してください。スタッフも本人が同じ入口から設定でき、オーナーが代行する場合は職員一覧から設定します。全員の準備ができたらAccessを外し、Workerの `ACCESS_ISSUER` と `ACCESS_AUD` を未設定にして、JWTなしで再検証します。
+**既存店舗では先にAccessを残したまま移行します。** [退避・復旧手順](docs/operations.md)を確認し、店主承認後に0005と新版を適用します。オーナーは従来のAccessで入り「ID・パスワード設定」で自分の資格を登録します。別のブラウザで店舗の `/login` を開き、新しいIDで職員管理に入れることを確認してください。スタッフも本人が同じ入口から設定でき、オーナーが代行する場合は職員一覧から設定します。全員の準備ができたら全経路のAccess保護を外し、Workerの旧ログイン用 `ACCESS_AUD` を削除して、JWTなしで再検証します。再設定用の設定は下記「入口の設定」を参照してください。
 
 ログインは最長30日間です。5分無操作でのログアウトはありません。共有端末では離席時にOSをロックし、交代時は必ず「ログアウト」を押してください。
 
@@ -61,9 +61,12 @@ npm test はメモリ上のSQLiteと模擬公開鍵を使い、Workerの認証�
 
 ### 2. 入口の設定
 
-HTTPSで `run_worker_first = true`、`preview_urls = false` を維持します。開発用のDEV_USER_EMAILは配備禁止です。Cloudflare Accessは任意です。有効にするとAccessの本人確認とカルテ側の認証が二重の入口になり、Accessの期限が先に来ることもあります。検証済みJWTの発行元・主体・メールが有効な職員と一致すれば従来どおりパスワード入力を省略できます。有効なアプリCookieを優先します。
+HTTPSで `run_worker_first = true`、`preview_urls = false` を維持します。開発用のDEV_USER_EMAILは配備禁止です。通常ログインはスタッフIDとパスワードを使い、Accessは使いません。オーナーの再設定だけにCloudflare Accessのメールコードを使います。アプリからメールを送る設定は不要です。
 
-Accessを併用するときだけ、店舗のAccessポリシーで全経路を保護し、チームドメインを `ACCESS_ISSUER`、対象アプリのAudienceを `ACCESS_AUD` に設定します。未登録のAccess利用者は通常の入口で403になります。IDでのログイン画面は `/login` です。
+1. Zero Trust → Integrations → Identity providers で [One-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/) を追加します。
+2. Access controls → Applications で [Self-hosted アプリ](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) を追加し、店舗ホストの **`/owner-reset` だけ**を指定します。`/`、`/login`、`/api/*` は対象外です。ログイン方法はOne-time PINのみ、AllowポリシーのEmailsには有効なオーナー本人の登録メールだけを指定します。
+3. 店舗用Worker設定の `[vars]` に `ACCESS_ISSUER`（例 `https://example-team.cloudflareaccess.com`）と `OWNER_RESET_AUD`（専用アプリのApplication Audienceタグ）を設定して配備します。`ACCESS_AUD` は未設定にします。
+4. ログイン画面の「オーナーでパスワードを忘れた方はこちら」からメールコードで本人確認し、新しいパスワードを設定します。JWTがない場合や台帳と一致しない場合は案内だけが表示されます。[運用と検証](docs/operations.md)も確認してください。
 
 ### 3. 新規DBと初回オーナー
 
@@ -83,11 +86,11 @@ printf '%s' "$pw" | node --input-type=module -e 'import {readFileSync} from "nod
 unset pw
 ```
 
-店主がD1コンソールで下記の架空の名前・ID・ハッシュを置き換え、空の台帳に1件だけ追加し監査を照合します。seed はローカル限定です。
+店主がD1コンソールで下記の架空の名前・メール（本人が受信できるものに変更）・ID・ハッシュを置き換え、空の台帳に1件だけ追加し監査を照合します。seed はローカル限定です。
 
 ```sql
 INSERT INTO staff(email,role,display_name,login_id,password_hash)
-SELECT 'no-email:'||lower(hex(randomblob(16))),'owner','架空 店長','demo.owner','REPLACE_WITH_HASH'
+SELECT 'owner@example.test','owner','架空 店長','demo.owner','REPLACE_WITH_HASH'
 WHERE NOT EXISTS (SELECT 1 FROM staff);
 INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
 SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND login_id='demo.owner' AND role='owner';
@@ -95,15 +98,15 @@ SELECT id,'bootstrap','staff',id,'ok' FROM staff WHERE changes()=1 AND login_id=
 
 ### 2人目以降の職員登録
 
-オーナーが「職員管理」で名前・スタッフID・初期パスワード・役割を入力します。メールは任意です。「案内文をコピー」でURL・ID・初期パスワードをまとめ、本人確認後に対面または個別の安全な経路で渡します。共有チャットには貼らず、渡したらクリップボードを消去します。初期パスワードの表示は追加・再設定直後だけです。初回ログイン後すぐに本人が「パスワード変更」で変更することを推奨します。
+オーナーが「職員管理」で名前・スタッフID・初期パスワード・役割を入力します。オーナーのメールは必須、スタッフは任意です。「案内文をコピー」でURL・ID・初期パスワードをまとめ、本人確認後に対面または個別の安全な経路で渡します。共有チャットには貼らず、渡したらクリップボードを消去します。初期パスワードの表示は追加・再設定直後だけです。初回ログイン後すぐに本人が「パスワード変更」で変更することを推奨します。
 
-忘れた場合はオーナーが本人確認後に一覧から再設定します。ID変更・パスワード再設定・無効化で全端末のアプリセッションが失効します。退職時は即時に無効化し、併用中のAccessも失効させます。役割変更や無効化を自分に対して行うことはできません。
+スタッフが忘れた場合はオーナーが本人確認後に一覧から再設定します。ID変更・パスワード再設定・無効化で全端末のアプリセッションが失効します。退職時は即時に無効化し、併用中のAccessも失効させます。役割変更や無効化を自分に対して行うことはできません。
 
 既存DBの更新では [影響・復旧と職員運用](docs/operations.md) に従います。一般職員にD1・Cloudflare管理権限を与えません。
 
 ### 4. 実環境での受入試験（未実施）
 
-Accessなしで各ホストの `/` にログイン画面だけが表示され、未認証の `/app.js`、`/api/v1/me`、顧客・来店・画像APIが401になることを確認します。無効職員でのログイン拒否、一般スタッフの職員管理・顧客削除の403、オーナーの操作を確認します。Access併用時はJWTの署名・期限・発行元・AUD・メールと職員台帳の照合も試します。
+Accessなしで各ホストの `/` にログイン画面だけが表示され、未認証の `/app.js`、`/api/v1/me`、顧客・来店・画像APIが401になることを確認します。無効職員でのログイン拒否、一般スタッフの職員管理・顧客削除の403、オーナーの操作を確認します。再設定時はJWTの署名・期限・発行元・専用AUD・メールと有効なオーナーの照合も試します。
 
 別タブで入力中にログアウト、失効、戻る、スリープ復帰、別人ログインを試し、表示と入力が残らないことを確認します。タブ通知は同一オリジン内です。共有端末は利用ホストを一つに統一し、全タブを閉じてIdPからも退出してください。表示中は毎分と再表示時に台帳を再確認します。通信失敗・認証切れでは未保存入力も消えます。削除の確認・障害復旧と退職試験は [運用手順](docs/operations.md) を参照してください。
 

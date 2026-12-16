@@ -173,6 +173,9 @@ function credentials(member,refresh,idOnly=false) {
 function staffAdmin() {
   const panel = $("#staff-admin"), form = $("#invite"), roster = $("#staff-list");
   const notice = $("#invite p");
+  const roleInput = $("#invite select"), emailInput = $("#invite input[name=email]");
+  roleInput.onchange = () => { emailInput.required = roleInput.value==="owner"; };
+  form.onreset = () => { emailInput.required = false; };
   const entry = button("職員管理",async()=>{
     await refresh();
     notice.textContent = "";
@@ -197,6 +200,8 @@ function staffAdmin() {
       const state = !active ? "無効" : "有効";
       card.append(row(name,el("small",role==="owner" ? "オーナー" : "スタッフ"),
         el("span",state,"staff-state")),el("small","ID　"+(member.login_id || "未設定")+(email ? "　"+email : "")));
+      if (role==="owner" && !email)
+        card.append(el("p","メール未登録のため、パスワードを自分で再設定できません。別のオーナーに登録を依頼してください。","error"));
       if (id===actor) {
         card.append(row(button(member.login_id ? "ID・パスワード変更" : "ID・パスワード設定",()=>credentials(member))));
         return card;
@@ -211,6 +216,12 @@ function staffAdmin() {
       const controls = row(active ? control("無効化","disable") : control("再有効化","enable"),
         role==="owner" ? control("スタッフに変更","demote") : control("オーナーに変更","promote","\n職員管理と削除が可能になります。"));
       controls.prepend(button(member.login_id ? "パスワード再設定" : "ID・パスワード設定",()=>credentials(member,refresh)));
+      if (!email) controls.append(button("メール登録",async()=>{
+        const address = prompt(display_name+" さん本人のメールアドレスを入力してください。")?.trim();
+        if (!address || !confirm(address+" を登録しますか？オーナーはこのメールでパスワードを再設定できます。")) return;
+        await api("/staff","POST",{id,action:"email",email:address});
+        await refresh();
+      }));
       if (member.login_id) controls.prepend(button("ID変更",()=>credentials(member,refresh,true)));
       if (access && email && !invited) controls.append(control("紐付け解除","unlink","\n旧セッションの失効を確認してください。次の有効なログインで再び紐付きます。"));
       card.append(controls);

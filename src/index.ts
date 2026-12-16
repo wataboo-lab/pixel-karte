@@ -1,8 +1,8 @@
 import { imageApi, withImages } from "./images.ts";
 import { deletion, finish } from "./deletion.ts";
-import { identity, type Env, staffGuard, type Principal } from "./auth.ts";
-import { authenticate, login, loginId, logout, passwordHash, sessionHash } from "./password.ts";
-import { loginPage } from "./login-page.ts";
+import { accessIdentity, identity, type Env, staffGuard, type Principal } from "./auth.ts";
+import { authenticate, login, loginId, logout, passwordHash, reserveReset, sessionHash } from "./password.ts";
+import { loginPage, resetPage } from "./login-page.ts";
 
 type Staff = { login_id:string|null; id: number; display_name: string; role: "staff" | "owner" };
 type Body = Record<string, unknown>;
@@ -19,6 +19,16 @@ function field(data: Body, key: string, max: number, required = false) {
   if (typeof value !== "string" || value.length > max || value.includes("\0") || (required && !value.trim()))
     fail(400, "必須項目と文字数を確認してください。");
   return value.trim();
+}
+function staffEmail(data:Body, required:boolean) {
+  const email = field(data,"email",254).toLowerCase();
+  if (required && !email) fail(400,"メールアドレスは必須です。");
+  const [local,domain,...extra] = email.split("@");
+  if (email && (extra.length || !domain?.includes(".") || local.length>64 ||
+      !/^[a-z0-9!#$%&'*+/=?^_\x60{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_\x60{|}~-]+)*$/.test(local) ||
+      domain.split(".").some(label=>!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))))
+    fail(400,"メールアドレスを確認してください。");
+  return email;
 }
 function kana(value: string) {
   return value.normalize("NFKC").replace(/\s/g, "").replace(/[ぁ-ゖ]/g,
@@ -184,6 +194,10 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
         change = sql(`UPDATE OR IGNORE staff SET login_id=?,password_hash=coalesce(?,password_hash)
           WHERE id=? AND (password_hash IS NOT NULL OR ? IS NOT NULL) AND ${guard} RETURNING id`,
           name,hash,id,hash,...args);
+      } else if (id && data.action==="email") {
+        action = "register_email";
+        change = sql(`UPDATE OR IGNORE staff SET email=? WHERE id=? AND instr(email,'@')=0 AND ${guard} RETURNING id`,
+          staffEmail(data,true),id,...args);
       } else if (data.action !== undefined) {
         const actions = new Map([
           ["enable","active=1"],["disable","active=0"],["promote","role='owner'"],
@@ -192,18 +206,14 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
         action = field(data,"action",10,true);
         const assignment = actions.get(action);
         if (!id || !assignment) fail(400,"職員操作が不正です。");
-        change = sql(`UPDATE staff SET ${assignment} WHERE id=? AND ${guard} RETURNING id`,
+        const emailGuard = action==="promote" ? " AND instr(email,'@')>1" : "";
+        change = sql(`UPDATE staff SET ${assignment} WHERE id=?${emailGuard} AND ${guard} RETURNING id`,
           ...(action==="unlink" ? [issuer] : []),id,...args);
       } else {
         const role = field(data,"role",5,true);
         const active = !id && data.active === undefined ? true : data.active;
         if (!["owner","staff"].includes(role) || typeof active !== "boolean") fail(400,"職員設定が不正です。");
-        const email = field(data,"email",254).toLowerCase();
-        const [local,domain,...extra] = email.split("@");
-        if (email && (extra.length || !domain?.includes(".") || local.length>64 ||
-            !/^[a-z0-9!#$%&'*+/=?^_\x60{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_\x60{|}~-]+)*$/.test(local) ||
-            domain.split(".").some(label=>!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))))
-          fail(400,"メールアドレスを確認してください。");
+        const email = staffEmail(data,role==="owner");
         const subject = data.subject === undefined ? null : field(data,"subject",255,true);
         // Legacy NOT NULL UNIQUE column. A non-address cannot match an Access email.
         const values = [id && data.email===undefined ? null : email || "no-email:"+crypto.randomUUID(),field(data,"display_name",100,true),role,Number(active)];
@@ -222,6 +232,7 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
           VALUES(?,?,'staff',CASE WHEN changes()=1 THEN coalesce(?,last_insert_rowid()) ELSE ? END,
           CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`, user.id,action,id,id)
       ]);
+      if (!result.results.length && action==="promote") fail(400,"オーナーに変更する前にメールアドレスを登録してください。");
       if (!result.results.length) fail(409,"スタッフID・メールアドレスの重複または職員台帳の変更を確認してください。");
       return json(result.results[0]);
     }
@@ -311,11 +322,35 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
   return json(child ? readVisit(result.results[0]) : result.results[0], { status: create ? 201 : 200 });
 }
 
+async function ownerReset(req:Request, env:Env) {
+  const post = req.method==="POST";
+  if (!post && req.method!=="GET") fail(405,"操作が不正です。");
+  const auth = await accessIdentity(req,env,true);
+  const eligible = "email=? AND active=1 AND role='owner'";
+  const owner = auth && await env.DB.prepare(`SELECT id FROM staff WHERE ${eligible}`)
+    .bind(auth.email).first<{id:number}>();
+  const denied = "再設定できません。店舗の管理担当者にご相談ください。";
+  if (!post) return resetPage(owner ? null : denied);
+  if (!auth || !owner) fail(403,denied);
+  if (!await reserveReset(env.DB,owner.id)) fail(429,"15分後にもう一度お試しください。");
+  const hash = await passwordHash((await body(req)).password);
+  // Recheck eligibility at write time. The 0005 trigger revokes all sessions.
+  const [changed] = await env.DB.batch([
+    env.DB.prepare(`UPDATE staff SET password_hash=? WHERE id=? AND ${eligible} RETURNING id`)
+      .bind(hash,owner.id,auth.email),
+    env.DB.prepare(`INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
+      SELECT ?,'owner_reset','staff',?,'ok' WHERE changes()=1`).bind(owner.id,owner.id)
+  ]);
+  if (!changed.results.length) fail(403,denied);
+  return json({});
+}
+
 async function handle(req: Request, env: Env) {
   const url = new URL(req.url), path = url.pathname;
-  if (path.startsWith("/api/") && req.method!=="GET" &&
+  if ((path.startsWith("/api/") || path==="/owner-reset") && req.method!=="GET" &&
       (req.headers.get("Origin")!==url.origin || req.headers.get("X-Karte")!=="1"))
     fail(403,"送信元を確認できません。");
+  if (path==="/owner-reset") return ownerReset(req,env);
   if (req.method==="GET" && path==="/login") return loginPage();
   if (req.method==="POST" && path==="/api/v1/login") return login(req,env.DB,await body(req));
   const tokenHash = await sessionHash(req);

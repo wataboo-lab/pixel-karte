@@ -151,3 +151,18 @@ test("来店編集で改行入り旧コースを保持し、複数物販・0円�
   assert.equal(state.saved.course_price,0);
   assert.equal(state.saved.retail_price,null);
 });
+
+test("職員管理で本人のメール未登録も警告し、オーナー追加時だけメール必須",async()=>{
+  const {get}=await tab([],async path=>Response.json(
+    path.endsWith("/me") ? {id:1,role:"owner"} :
+    path.endsWith("/staff") ? [{id:1,role:"owner",active:true,email:"",display_name:"架空"}] :
+    path.endsWith("/deletions") ? [] : {items:[]}));
+  await get(".account").children.find(b=>b.textContent==="職員管理").onclick();
+  assert.ok(get("#staff-list").children[0].children.some(el=>el.textContent?.includes("メール未登録")));
+  const role=get("#invite select");
+  for (const value of ["owner","staff"]) {
+    role.value=value;
+    role.onchange();
+    assert.equal(get("#invite input[name=email]").required,value==="owner");
+  }
+});

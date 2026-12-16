@@ -584,7 +584,7 @@ function passwordFixture() {
     return res;
   }
   const login=async data=>(await send("/login",data)).headers.get("Set-Cookie").split(";")[0];
-  return {db,request,send,login};
+  return {db,DB,request,send,login};
 }
 
 test("Access移行、Cookie属性、平文非保存、セッション期限と手動ログアウト、CSRF",async()=>{
@@ -657,4 +657,67 @@ test("ID単位とIP単位の一時ロック、存在しないIDでも同じ応�
   for (let i=0;i<30;i++) await denied({...data,login_id:"unknown"+i});
   await denied(data);
   await send("/login",data,"",200,"192.0.2.51");
+});
+
+test("専用Access JWTで有効なオーナーだけが再設定でき、全端末失効・監査・試行制限が働く",async t=>{
+  const {db,DB,request,send,login}=passwordFixture();
+  const old={login_id:"demo.owner",password:crypto.randomUUID()};
+  await request("owner","/me/password","POST",old);
+  const first=await login(old), second=await login(old);
+  db.exec("UPDATE staff SET role='owner' WHERE active=0");
+  const {publicKey,privateKey}=await generateKeyPair("RS256");
+  const jwk=await exportJWK(publicKey);
+  t.mock.method(globalThis,"fetch",async()=>Response.json({keys:[{...jwk,kid:"reset"}]}));
+  const issuer="https://reset-test.cloudflareaccess.com";
+  const env={DB,ACCESS_ISSUER:issuer,OWNER_RESET_AUD:"reset",DEV_USER_EMAIL:"owner@example.test"};
+  const origin="http://localhost";
+  const sign=(name,aud="reset",exp="5m")=>new SignJWT({email:name+"@example.test"})
+    .setIssuer(issuer).setAudience(aud).setSubject("test").setExpirationTime(exp)
+    .setProtectedHeader({alg:"RS256",kid:"reset"}).sign(privateKey);
+  const password=crypto.randomUUID();
+  const reset=(token,value,extra={})=>worker.fetch(new Request(origin+"/owner-reset",{
+    method:value===undefined ? "GET":"POST",
+    headers:{Origin:origin,"X-Karte":"1","Content-Type":"application/json",Cookie:first,
+      ...(token ? {"Cf-Access-Jwt-Assertion":token} : {}),...extra},
+    body:value===undefined ? undefined : JSON.stringify({password:value})
+  }),env);
+  const owner=await sign("OWNER");
+  const loginPage=await worker.fetch(new Request(origin+"/login"),env);
+  assert.match(await loginPage.text(),/href="\/owner-reset">オーナーでパスワードを忘れた方はこちら/);
+  const denied=await (await reset()).text();
+  assert.doesNotMatch(denied,/<form/);
+  for (const token of [undefined,"invalid",await sign("staff"),await sign("unknown"),await sign("inactive"),
+    await sign("owner","other"),await sign("owner","reset",1)]) {
+    assert.equal(await (await reset(token)).text(),denied);
+    assert.equal((await reset(token,password)).status,403);
+  }
+  assert.equal(await (await reset(owner,undefined,{"Cf-Access-Authenticated-User-Email":"other@example.test"})).text(),denied);
+  assert.match(await (await reset(owner)).text(),/autocomplete="new-password"/);
+  assert.equal((await reset(owner,password,{Origin:"https://other.example.test"})).status,403);
+  assert.equal((await reset(owner,password,{"X-Karte":""})).status,403);
+  await send("/me",undefined,first);
+  assert.equal((await reset(owner,password)).status,200);
+  for (const cookie of [first,second]) await send("/me",undefined,cookie,401);
+  await send("/login",old,"",401);
+  await login({...old,password});
+  assert.equal(db.prepare("SELECT count(*) n FROM audit_events WHERE action='owner_reset' AND actor_id=1 AND target_id=1 AND result='ok'").get().n,1);
+  for (let i=0;i<4;i++) assert.equal((await reset(owner,"short")).status,400);
+  assert.equal((await reset(owner,password)).status,429);
+  const res=await worker.fetch(new Request("https://demo.example.test/api/v1/me",{headers:{
+    "Cf-Access-Jwt-Assertion":owner,"Cf-Access-Authenticated-User-Email":"owner@example.test"
+  }}),env);
+  assert.equal(res.status,401);
+});
+
+test("オーナーの追加・変更・昇格にはメールが必要",async()=>{
+  const {request:r}=fixture();
+  const data={display_name:"架空",role:"owner",login_id:"demo.other",password:crypto.randomUUID()};
+  const post=(body,status=200)=>r("owner","/staff","POST",body,status);
+  await post(data,400);
+  const {id}=await post({...data,role:"staff"});
+  await post({...data,id,active:true,email:""},400);
+  await post({id,action:"promote"},400);
+  await post({id,action:"email",email:"other@example.test"});
+  await post({id,action:"promote"});
+  await post({...data,id,active:true,email:" "},400);
 });
