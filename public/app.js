@@ -184,6 +184,13 @@ function staffAdmin() {
     window.scrollTo(0,0);
   });
   $(".account").append(entry);
+  const loginUrl = $("#login-url");
+  loginUrl.value = location.origin + "/";
+  $("#copy-login-url").onclick = async () => {
+    try { await navigator.clipboard.writeText(loginUrl.value); }
+    catch { loginUrl.select(); document.execCommand("copy"); }
+    $("#copy-status").textContent = "コピーしました。";
+  };
   $("#staff-back").onclick = () => {
     panel.hidden = true;
     $("main").hidden = $("#pending").hidden = entry.hidden = false;
