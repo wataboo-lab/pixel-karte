@@ -10,3 +10,4 @@ button { background:#242628; color:white; font-weight:bold; margin-top:26px; cur
 button:disabled { opacity:.65 }
 p { text-align:center; font-size:14px; color:#5a5e62 }
 [role=alert] { color:#a42f27 }
+.shop-name { margin-top:8px; text-align:center; font-size:19px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }

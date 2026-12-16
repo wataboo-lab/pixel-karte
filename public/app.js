@@ -99,7 +99,10 @@ async function verify() {
     const me = await api("/me");
     if (document.hidden) return;
     if (actor !== me.id || owner !== (me.role==="owner")) lock(true);
-    else document.body.hidden = false;
+    else {
+      showShopName(me.shop_name);
+      document.body.hidden = false;
+    }
   } catch { if (!locked) lock(true); }
 }
 document.addEventListener("visibilitychange",()=>{
@@ -170,7 +173,29 @@ function credentials(member,refresh,idOnly=false) {
   box.showModal();
 }
 
+function showShopName(name = "") {
+  const title = $("#shop-name");
+  const input = $("#shop-settings input");
+  if (owner && input.value === title.textContent) input.value = name;
+  title.textContent = name;
+}
+
 function staffAdmin() {
+  const input = $("#shop-settings input"), status = $("#shop-settings [role=status]");
+  input.oninput = () => { status.textContent = ""; };
+  $("#shop-settings").onsubmit = run(async()=>{
+    status.textContent = "";
+    const shop_name = input.value.trim();
+    if ([...shop_name].length > 50) throw Error("店名・ブランド名は50文字以内で入力してください。");
+    const save = $("#shop-settings button");
+    save.disabled = input.disabled = true;
+    try {
+      const result = await api("/settings","POST",{shop_name});
+      showShopName(result.shop_name);
+      input.value = result.shop_name;
+      status.textContent = "保存しました。";
+    } finally { save.disabled = input.disabled = false; }
+  });
   const panel = $("#staff-admin"), form = $("#invite"), roster = $("#staff-list");
   const notice = $("#invite p");
   const roleInput = $("#invite select"), emailInput = $("#invite input[name=email]");
@@ -178,6 +203,8 @@ function staffAdmin() {
   form.onreset = () => { emailInput.required = false; };
   const entry = button("職員管理",async()=>{
     await refresh();
+    input.value = $("#shop-name").textContent;
+    status.textContent = "";
     notice.textContent = "";
     $("main").hidden = $("#pending").hidden = entry.hidden = true;
     panel.hidden = false;
@@ -519,6 +546,7 @@ window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); }
 run(async () => {
   const me = await api("/me");
   actor = me.id;
+  showShopName(me.shop_name);
   access = me.access;
   $(".account").append(button(me.login_id ? "パスワード変更" : "ID・パスワード設定",()=>credentials(me)));
   if (!document.hidden) document.body.hidden = false;

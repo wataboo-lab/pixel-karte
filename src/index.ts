@@ -108,13 +108,18 @@ async function body(req: Request): Promise<Body> {
   return data;
 }
 
+async function shopName(db: D1Database) {
+  const row = await db.prepare("SELECT shop_name FROM settings WHERE id=1").bind().first<{shop_name:string}>();
+  return row?.shop_name ?? "";
+}
+
 async function api(req: Request, db: D1Database, user: Staff, auth: Principal, bucket?: R2Bucket) {
   const url = new URL(req.url);
   const path = url.pathname.slice("/api/v1".length);
   const method = req.method;
   const sql = (s: string, ...args: unknown[]) => db.prepare(s).bind(...args);
   if (method === "GET" && path === "/me")
-    return json({...user,images:!!bucket,access:!("tokenHash" in auth) || req.headers.has("Cf-Access-Jwt-Assertion")});
+    return json({...user,shop_name:await shopName(db),images:!!bucket,access:!("tokenHash" in auth) || req.headers.has("Cf-Access-Jwt-Assertion")});
   if (method === "POST" && path === "/me/password") {
     const data = await body(req);
     const name = loginId(data.login_id ?? user.login_id);
@@ -165,8 +170,21 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
     return json(result.results[0],{status:id ? 200:201});
   }
   const job = /^\/deletions\/([1-9]\d*)\/finish$/.exec(path);
-  if (job || path === "/deletions" || path === "/staff") {
+  if (job || path === "/deletions" || path === "/staff" || path === "/settings") {
     if (user.role !== "owner") fail(403,"オーナー専用です。");
+    if (path === "/settings" && method === "POST") {
+      const {shop_name} = await body(req);
+      if (typeof shop_name !== "string" || [...shop_name.trim()].length > 50 || /[\x00-\x1f]/.test(shop_name))
+        fail(400,"店名・ブランド名は50文字以内の1行で入力してください。");
+      const {guard,args} = staffGuard(user.id,auth);
+      const [updated] = await db.batch([
+        sql(`UPDATE settings SET shop_name=? WHERE id=1 AND ${guard} RETURNING shop_name`,shop_name.trim(),...args),
+        sql(`INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
+          SELECT ?,'update','settings',1,'ok' WHERE changes()=1`,user.id)
+      ]);
+      if (!updated.results.length) fail(403,"オーナー専用です。");
+      return json(updated.results[0]);
+    }
     if (job && method === "POST") {
       await body(req);
       return finish(db,sql,user.id,positive(Number(job[1])),bucket);
@@ -351,7 +369,7 @@ async function handle(req: Request, env: Env) {
       (req.headers.get("Origin")!==url.origin || req.headers.get("X-Karte")!=="1"))
     fail(403,"送信元を確認できません。");
   if (path==="/owner-reset") return ownerReset(req,env);
-  if (req.method==="GET" && path==="/login") return loginPage();
+  if (req.method==="GET" && path==="/login") return loginPage(await shopName(env.DB));
   if (req.method==="POST" && path==="/api/v1/login") return login(req,env.DB,await body(req));
   const tokenHash = await sessionHash(req);
   if (req.method==="POST" && path==="/api/v1/logout") return logout(env.DB,tokenHash);
@@ -363,7 +381,7 @@ async function handle(req: Request, env: Env) {
   }
   const auth = await identity(req, env);
   if (!auth) {
-    if (req.method==="GET" && ["/","/index.html"].includes(path)) return loginPage();
+    if (req.method==="GET" && ["/","/index.html"].includes(path)) return loginPage(await shopName(env.DB));
     fail(401,"認証が必要です。");
   }
   const lookup = env.DB.prepare("SELECT id,display_name,role,login_id FROM staff WHERE email=? AND issuer=? AND subject=? AND active=1")
@@ -409,7 +427,7 @@ async function authorized(req: Request,env: Env,user: Staff,auth: Principal) {
     catch (e) {
       const status = e instanceof Response ? e.status : 500;
       if (status !== 409) {
-        const area = path.startsWith("/api/v1/images") ? "images" : (path === "/api/v1/staff" || path === "/api/v1/me/password") ? "staff" : path.startsWith("/api/v1/deletions") ? "deletion_jobs"
+        const area = path === "/api/v1/settings" ? "settings" : path.startsWith("/api/v1/images") ? "images" : (path === "/api/v1/staff" || path === "/api/v1/me/password") ? "staff" : path.startsWith("/api/v1/deletions") ? "deletion_jobs"
           : path.startsWith("/api/v1/visit-options") ? "visit_options" : path.includes("/visits") ? "visits" : "customers";
         const op = ["GET","POST","PUT","DELETE"].includes(req.method) ? req.method : "other";
         const target = /^\/api\/v1\/customers\/([1-9]\d*)(?:\/visits(?:\/([1-9]\d*))?)?(?:\/delete-preview)?$/.exec(path);

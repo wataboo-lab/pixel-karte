@@ -166,3 +166,24 @@ test("職員管理で本人のメール未登録も警告し、オーナー追�
     assert.equal(get("#invite input[name=email]").required,value==="owner");
   }
 });
+
+test("店名保存で見出しが更新され、スタッフにも初回・復帰時に文字列として表示される",async()=>{
+  let shop_name="架空美容室";
+  const open=role=>tab([],async(path,options)=>{
+    if (path.endsWith("/me")) return Response.json({id:1,role,shop_name});
+    if (path.endsWith("/settings")) {
+      shop_name=JSON.parse(options.body).shop_name;
+      return Response.json({shop_name});
+    }
+    return Response.json(path.endsWith("/deletions") ? [] : {items:[]});
+  });
+  const staff=await open("staff"), owner=await open("owner");
+  assert.equal(staff.get("#shop-name").textContent,shop_name);
+  assert.equal(staff.get("#shop-settings").onsubmit,undefined);
+  assert.ok(!staff.get(".account").children.some(b=>b.textContent==="職員管理"));
+  owner.get("#shop-settings input").value="<b>架空</b>";
+  await owner.get("#shop-settings").onsubmit();
+  assert.equal(owner.get("#shop-name").textContent,"<b>架空</b>");
+  await staff.context.verify();
+  assert.equal(staff.get("#shop-name").textContent,"<b>架空</b>");
+});

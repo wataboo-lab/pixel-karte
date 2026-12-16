@@ -8,7 +8,7 @@ import worker from "../src/index.ts";
 // D1の使用部分だけをメモリ上のSQLiteに接続する。外部通信・永続化なし。
 function fixture(latest=true,IMAGES) {
   const db = new DatabaseSync(":memory:");
-  for (const path of ["migrations/0001_initial.sql","migrations/0002_stage1.sql", ...(latest ? ["migrations/0003_fields.sql","migrations/0004_images.sql"] : []),"migrations/0005_password.sql","tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
+  for (const path of ["migrations/0001_initial.sql","migrations/0002_stage1.sql", ...(latest ? ["migrations/0003_fields.sql","migrations/0004_images.sql"] : []),"migrations/0005_password.sql","migrations/0006_shop_name.sql","tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
   const DB = {
     prepare(sql) {
       const statement = db.prepare(sql);
@@ -720,4 +720,31 @@ test("オーナーの追加・変更・昇格にはメールが必要",async()=>
   await post({id,action:"email",email:"other@example.test"});
   await post({id,action:"promote"});
   await post({...data,id,active:true,email:" "},400);
+});
+
+test("店名はオーナーのみ更新でき、全職員とログイン画面に反映される",async()=>{
+  const {db,DB,request:r}=fixture();
+  const path="/settings", data={shop_name:" <b>架空美容室</b> & "};
+  assert.equal((await r("staff","/me")).shop_name,"");
+  await r("",path,"POST",data,401);
+  await r("staff",path,"POST",data,403);
+  await r("owner",path,"POST",data,403,"https://example.test");
+  assert.equal((await r("owner","/me")).shop_name,"");
+  assert.equal(db.prepare("SELECT result FROM audit_events WHERE target_type='settings'").get().result,"denied");
+  const limit="🌸".repeat(50);
+  assert.equal((await r("owner",path,"POST",{shop_name:limit})).shop_name,limit);
+  for (const shop_name of [null,123,limit+"あ","改\n行"])
+    await r("owner",path,"POST",{shop_name},400);
+  assert.equal((await r("staff","/me")).shop_name,limit);
+  await r("owner",path,"POST",data);
+  assert.equal((await r("staff","/me")).shop_name,data.shop_name.trim());
+  for (const route of ["/","/login"]) {
+    const page=await worker.fetch(new Request("http://localhost"+route),{DB});
+    const html=await page.text();
+    assert.match(html,/&lt;b&gt;架空美容室&lt;\/b&gt; &amp;/);
+    assert.doesNotMatch(html,/<b>|架空 店長|example\.test/);
+  }
+  await r("owner",path,"POST",{shop_name:"  "});
+  assert.equal((await r("staff","/me")).shop_name,"");
+  assert.equal(db.prepare("SELECT count(*) n FROM audit_events WHERE target_type='settings' AND action='update' AND result='ok'").get().n,3);
 });

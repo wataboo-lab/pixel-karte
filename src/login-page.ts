@@ -12,8 +12,10 @@ ${script ? '<script type="module" src="/login.js"></script>' : ""}
 </main></html>`,{headers:{"Content-Type":"text/html; charset=utf-8"}});
 }
 
-export function loginPage() {
+export function loginPage(shopName:string) {
+  const escaped = shopName.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
   return page("ログイン",`
+  ${escaped ? `<div class="shop-name">${escaped}</div>` : ""}
   <form method="post" action="/api/v1/login">
     <h1>ログイン</h1>
     <label>スタッフID<input name="login_id" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
