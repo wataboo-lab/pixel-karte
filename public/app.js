@@ -439,7 +439,7 @@ const customerFields = [["name","氏名",100],["kana","フリガナ",100],
   ["email","メール",254,"email"],["postal_code","郵便番号",20],["address","住所",300],["legacy_code","旧コード",100],memo];
 const visitFields = [["visited_at","来店日時（端末の現地時刻）",0,"datetime-local"],
   ["courses","コース",0,"textarea"],["course_price","コース料金（円）",0,"number"],
-  ["retail_items","物販",0,"textarea"],["retail_price","物販料金（円）",0,"number"],["staff_id","担当スタッフ",0,"staff"],["nomination","指名区分",0,"nomination"],["channel","来店経路",120],memo];
+  ["retail_items","物販",0,"textarea"],["retail_price","物販料金（円）",0,"number"],["staff_id","担当スタッフ",0,"staff"],["nomination","指名区分",0,"nomination"],["channel","来店経路",120,"hidden"],memo];
 const lines = value => value.split("\n").map(x=>x.trim()).filter(Boolean);
 
 function optionsFor(input, kind, title, items) {
@@ -506,7 +506,7 @@ function edit(record, parent) {
   const groups = [];
   for (const [key,label,max,type] of parent ? [...visitFields,...counselingItems.filter(i=>i.active).map(i=>["cv_"+i.key,i.label,2000,"textarea"])] : customerFields) {
     const required = ["name","visited_at"].includes(key);
-    const wrapper = el("label", label+(required ? " *" : ""));
+    const wrapper = el(key === "channel" ? "div" : "label", label+(required ? " *" : ""));
     const input = inputs[key] = el(["textarea","select","staff","nomination"].includes(type) ? (["staff","nomination"].includes(type) ? "select" : type) : "input");
     if (type === "textarea") input.rows = key === "memo" ? 4 : 2;
     else if (["select","staff","nomination"].includes(type)) {
@@ -563,13 +563,7 @@ function edit(record, parent) {
       const {items} = await api("/visit-options");
       const channels=await api("/channel-options");
       if (inputs.channel.isConnected) {
-        const choices=row();
-        for (const item of channels.items ?? []) {
-          const chip=button(item.label,()=>{inputs.channel.value=item.label;}); chip.type="button"; choices.append(chip);
-          const remove=button("× "+item.label,async()=>{await api("/channel-options/"+item.id,"DELETE"); remove.remove(); chip.remove();}); remove.type="button"; choices.append(remove);
-        }
-        const add=button("候補に追加",async()=>{await api("/channel-options","POST",{label:inputs.channel.value});}); add.type="button"; choices.append(add);
-        inputs.channel.after(choices);
+        inputs.channel.after(channelChoices(inputs.channel,channels.items ?? [],record.channel));
       }
       for (const {input,kind,label,wrapper} of groups) {
         if (wrapper.isConnected) wrapper.after(optionsFor(input,kind,label,items.filter(item=>item.kind===kind)));
@@ -640,7 +634,7 @@ run(async () => {
   counselingItems=masters[0].items ?? []; visitStaff=masters[1].items ?? [];
   const flags=await api("/feature-flags"); featureFlags=flags.flags ?? {};
   insightScreens();
-  if (owner) {await counselingSettings(); await optionSettings();}
+  if (owner) {await counselingSettings(); await channelSettings(); await optionSettings();}
   if (owner) { staffAdmin(); await pending(); }
 })();
 
@@ -739,4 +733,40 @@ async function optionSettings() {
     const wrapper=el("label",label);wrapper.append(input);
     input.onchange=run(async()=>{await api("/feature-flags","PUT",{key,enabled:input.checked});location.reload();});box.append(wrapper);
   }
+}
+
+function channelChoices(input, items, current) {
+  const choices=el("div",undefined,"chips channel-choices");
+  choices.setAttribute("role","group");choices.setAttribute("aria-label","来店経路");
+  const values=[["","未設定"],...items.map(i=>[i.label,i.label])];
+  if (current && !items.some(i=>i.label===current)) values.push([current,"現在値："+current]);
+  const buttons=[];
+  function sync() {for (const [chip,value] of buttons) chip.setAttribute("aria-pressed",String(input.value===value));}
+  for (const [value,label] of values) {
+    const chip=button(label,()=>{input.value=input.value===value ? "" : value;sync();});
+    chip.type="button";buttons.push([chip,value]);choices.append(chip);
+  }
+  sync();return choices;
+}
+async function channelSettings() {
+  const box=el("section");$("#staff-admin").append(box);
+  box.append(el("h2","来店経路の候補"));
+  const list=el("div"), input=el("input");input.maxLength=120;input.setAttribute("aria-label","追加する来店経路");
+  async function render() {
+    const result=await api("/channel-options");const items=result.items ?? [];list.replaceChildren();
+    for (const [index,item] of items.entries()) {
+      const move=async delta=>{
+        await api("/channel-options/"+item.id,"PUT",{move:delta<0 ? "up" : "down"});await render();
+      };
+      const up=button("↑ 上へ",()=>move(-1)), down=button("↓ 下へ",()=>move(1));
+      up.disabled=index===0;down.disabled=index===items.length-1;
+      up.setAttribute("aria-label",item.label+"を上へ");down.setAttribute("aria-label",item.label+"を下へ");
+      list.append(row(el("span",item.label),up,down,button("削除",async()=>{
+        if (!confirm(item.label+"を候補から削除しますか？過去の記録は保持されます。")) return;
+        await api("/channel-options/"+item.id,"DELETE");await render();
+      })));
+    }
+  }
+  box.append(list,row(input,button("候補を追加",async()=>{await api("/channel-options","POST",{label:input.value});input.value="";await render();})));
+  await render();
 }
