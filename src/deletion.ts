@@ -1,3 +1,4 @@
+import { audit, staffActor } from "./audit.ts";
 import { purge } from "./images.ts";
 import { staffGuard, type Principal } from "./auth.ts";
 
@@ -9,8 +10,7 @@ export async function deletion(db: D1Database, sql: SQL, actor: number, auth: Pr
     target: Target, version: number, challenge?: string) {
   const {customer, visit} = target;
   const type = visit ? "visits" : "customers";
-  const log = (action: string) => sql(`INSERT INTO audit_events(actor_id,action,target_type,target_id,customer_id,result)
-    VALUES(?,?,?,?,?,CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`,actor,action,type,visit ?? customer,customer);
+  const log = (action:string) => audit(db,staffActor(actor),action,type,{id:visit ?? customer,customer,onMiss:"conflict"});
   // Capture the version, related changes and count in a single snapshot.
   const {guard,args:credentials} = staffGuard(actor,auth);
   const snapshot = `SELECT c.id customer_id, v.id visit_id, c.visit_revision revision,
@@ -62,8 +62,7 @@ export async function finish(db: D1Database, sql: SQL, actor: number, id: number
     sql(`UPDATE deletion_jobs AS j SET completed_at=CURRENT_TIMESTAMP WHERE id IN (SELECT id FROM (${pending}))
       AND NOT EXISTS (SELECT 1 FROM visits WHERE customer_id=j.customer_id AND (j.visit_id IS NULL OR id=j.visit_id))
       AND (visit_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM customers WHERE id=j.customer_id)) RETURNING id`,...args),
-    sql(`INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
-      VALUES(?,'purge','deletion_jobs',?,CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`,actor,id)
+    audit(db,staffActor(actor),"purge","deletion_jobs",{id,onMiss:"conflict"})
   ]);
   return done.results.length ? json({completed:true}) : json({error:"処理状況を再確認してください。"},{status:409});
 }

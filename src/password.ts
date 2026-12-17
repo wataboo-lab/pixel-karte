@@ -1,7 +1,7 @@
 const encoder = new TextEncoder();
 const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
-const random = (size: number) => hex(crypto.getRandomValues(new Uint8Array(size)).buffer);
-const digest = async (s: string) => hex(await crypto.subtle.digest("SHA-256",encoder.encode(s)));
+export const random = (size: number) => hex(crypto.getRandomValues(new Uint8Array(size)).buffer);
+export const digest = async (s: string) => hex(await crypto.subtle.digest("SHA-256",encoder.encode(s)));
 const lifetime = 30*86400;
 const cookie = (token: string) => `__Host-karte=${token}; Max-Age=${token ? lifetime : 0}; Path=/; Secure; HttpOnly; SameSite=Lax`;
 const invalid = () => Response.json({error:"IDまたはパスワードが違います"},{status:401});
@@ -22,7 +22,7 @@ export async function passwordHash(password: unknown) {
   const salt = random(16);
   return salt + ":" + await derive(password,salt);
 }
-function equal(a: string,b: string) {
+export function equal(a: string,b: string) {
   if (crypto.subtle.timingSafeEqual) return crypto.subtle.timingSafeEqual(encoder.encode(a),encoder.encode(b));
   // Node Web Crypto (local tests)
   let diff = 0;
@@ -39,7 +39,7 @@ export async function logout(db: D1Database, hash: string|null) {
   return Response.json({},{headers:{"Set-Cookie":cookie("")}});
 }
 
-function attempts(db:D1Database) {
+export function attempts(db:D1Database) {
   const sql = (s:string,...args:unknown[])=>db.prepare(s).bind(...args);
   const reserve = (k:string,max:number) => sql(`INSERT INTO login_attempts VALUES(?,1,unixepoch()+900)
     ON CONFLICT(key) DO UPDATE SET attempts=attempts+1,until_at=unixepoch()+900
