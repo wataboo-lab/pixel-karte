@@ -510,7 +510,17 @@ function edit(record, parent) {
     const input = inputs[key] = el(["textarea","select","staff","nomination"].includes(type) ? (["staff","nomination"].includes(type) ? "select" : type) : "input");
     if (type === "textarea") input.rows = key === "memo" ? 4 : 2;
     else if (["select","staff","nomination"].includes(type)) {
-      const choices = type==="staff" ? Object.fromEntries([["","未設定"],...visitStaff.map(i=>[i.id,i.display_name])]) : type==="nomination" ? {"":"未設定","指名":"指名","フリー":"フリー"} : allergies;
+      const choices = type==="staff" ? Object.fromEntries([["","未設定"],...visitStaff.filter(i=>i.selectable).map(i=>[i.id,i.display_name])]) : type==="nomination" ? {"":"未設定","指名":"指名","フリー":"フリー"} : allergies;
+      // Keep historical assignees as the current value without offering them for selection.
+      if (type === "staff" && record.id && record.staff_id != null) {
+        const current = visitStaff.find(i=>i.id===record.staff_id && !i.selectable);
+        if (current) {
+          const option = el("option",current.display_name);
+          option.value = String(current.id);
+          option.hidden = true;
+          input.append(option);
+        }
+      }
       for (const [value,text] of Object.entries(choices)) {
         const option = el("option",text);
         option.value = value;
