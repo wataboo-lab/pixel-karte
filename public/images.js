@@ -129,7 +129,7 @@ export function imageTools({el,row,button,run,api,owner,format}) {
     if (bytes>=quota) bar.append(el("small","店舗の画像容量が9GBに達したため新規保存できません。"));
     return bar;
   }
-  function gallery(v,usage,refresh,lines) {
+  function gallery(v,usage,refresh,lines,comparison) {
     const box=el("div","","gallery");
     const photos=v.images.filter(i=>i.kind==="photo");
     const memo=v.images.find(i=>i.kind==="memo");
@@ -149,6 +149,7 @@ export function imageTools({el,row,button,run,api,owner,format}) {
           if (layer) actions.push(remove(layer,refresh,"注釈を削除"));
           actions.push(picker("差し替え",query+"&replace="+p.id,refresh),remove(p,refresh));
         }
+        if (comparison) actions.push(button("比較する写真に選ぶ",()=>comparison(p,v.visited_at)));
         open("施術写真 "+(i+1),el("small",format(v.visited_at)),preview(p,layer),row(...actions));
       }));
     });
@@ -284,5 +285,18 @@ export function imageTools({el,row,button,run,api,owner,format}) {
     };
     paint();
   }
-  return {storage,gallery,close,modal,error};
+  function comparison() {
+    const chosen=[];
+    return async (photo,date)=>{
+      if (chosen.some(p=>p.id===photo.id)) return;
+      chosen.push({...photo,date});
+      if (chosen.length<2) { open("写真比較",el("p","1枚選択しました。閉じて同じ顧客の別の写真を選んでください。")); return; }
+      const [left,right]=chosen.splice(0,2);
+      const {photos}=await api("/photo-compare?left="+left.id+"&right="+right.id);
+      const box=el("div","","photo-comparison");
+      for (const p of photos) box.append(row(el("small",format(p.visited_at)),preview(p,p.layer)));
+      open("写真比較",box);
+    };
+  }
+  return {storage,gallery,comparison,close,modal,error};
 }

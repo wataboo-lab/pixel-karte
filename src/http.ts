@@ -21,9 +21,8 @@ export function itemName(label: unknown) {
   if (/[\r\n]/.test(name)) fail(400,"名称は1件ずつ指定してください。");
   return name;
 }
-export async function body(req: Request): Promise<Body> {
+export async function body(req: Request, limit = 40000): Promise<Body> {
   if (req.headers.get("content-type")?.split(";")[0] !== "application/json") fail(415, "JSONが必要です。");
-  const limit = 40000;
   if (Number(req.headers.get("Content-Length")) > limit) fail(413,"入力が大きすぎます。");
   const reader = req.body?.getReader();
   if (!reader) fail(400,"本文が必要です。");

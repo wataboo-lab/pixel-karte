@@ -54,6 +54,13 @@ function verify(db) {
     db.prepare("SELECT gender,birth_date,postal_code,legacy_code,allergy,allergy_note FROM customers LIMIT 0").all();
     db.prepare("SELECT courses,course_price,retail_items,retail_price FROM visits LIMIT 0").all();
   }
+  if (has(db,"counseling_items")) {
+    for (const name of ["channel_options","feature_flags"]) check(has(db,name));
+    db.prepare("SELECT ng_note,preference,feature FROM customers LIMIT 0").all();
+    db.prepare("SELECT counseling_values,staff_id,nomination,channel FROM visits LIMIT 0").all();
+    check(!db.prepare("SELECT 1 FROM visits WHERE NOT json_valid(counseling_values) OR json_type(counseling_values)!='object'").get());
+    check(db.prepare("SELECT count(*) n FROM counseling_items WHERE active=1").get().n<=10);
+  }
   if (has(db,"images")) {
     db.prepare("SELECT object_key,kind,visit_id,photo_id,bytes,width,height,state FROM images LIMIT 0").all();
     check(!db.prepare(`SELECT 1 FROM visible_images a WHERE a.kind='annotation' AND NOT EXISTS
