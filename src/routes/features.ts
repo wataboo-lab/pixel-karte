@@ -2,7 +2,10 @@ import { type Context, body, fail, json } from '../http.ts';
 import { audit, staffActor } from '../audit.ts';
 export async function featureGuard(ctx: Context) {
   const key=ctx.path==='/lists' ? 'lists' : ctx.path==='/reports' ? 'reports' : ctx.path.startsWith('/csv/') ? 'csv' : ctx.path==='/photo-compare' ? 'photo_compare' : null;
-  if (key && !(await ctx.sql('SELECT enabled FROM feature_flags WHERE key=?',key).first<{enabled:number}>())?.enabled) throw json({error:'この機能は設定でオフになっています。',code:'feature_disabled'},{status:403});
+  if (key) await requireFeature(ctx.sql,key);
+  const area=ctx.path.split("/")[1];
+  if (["tasks","drafts","summary"].includes(area)) await requireFeature(ctx.sql,area);
+  if (ctx.path==="/summary/save") await requireFeature(ctx.sql,"drafts");
 }
 export async function features(ctx: Context) {
   const {method,sql,user,db,req}=ctx;
@@ -18,4 +21,10 @@ export async function features(ctx: Context) {
   const [changed]=await db.batch([sql('UPDATE feature_flags SET enabled=? WHERE key=? RETURNING *',enabled ? 1:0,key),audit(db,staffActor(user.id),'update','feature_flags',{onMiss:'conflict'})]);
   if (!changed.results.length) fail(400,'不明な機能です。');
   return json(changed.results[0]);
+}
+
+export async function requireFeature(sql:Context["sql"], key:string) {
+  const flag=await sql("SELECT enabled FROM feature_flags WHERE key=?",key).first();
+  if (!flag?.enabled)
+    throw json({error:"この機能は設定でオフになっています。",code:"feature_disabled"},{status:403});
 }

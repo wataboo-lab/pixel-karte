@@ -40,7 +40,13 @@ function ledger(db) {
   const options=has(db,"visit_options") ? db.prepare("SELECT id FROM visit_options").all().map(row=>row.id) : undefined;
   const images=has(db,"images") ? db.prepare("SELECT object_key FROM visible_images").all().map(row=>row.object_key) : undefined;
   const removedStaff=db.prepare(`SELECT id FROM staff WHERE ${deletedStaff}`).all().map(row=>row.id);
-  return {store:stores[0].id,deleted,seq,options,images,removedStaff};
+  // A previously unassigned draft may have been linked and erased after this snapshot.
+  const work={};
+  for (const table of ["drafts","tasks"]) if (has(db,table))
+    work[table]=db.prepare(table==="drafts"
+      ? "SELECT id,content IS NULL erased,status,resolved_at FROM drafts"
+      : "SELECT id,content IS NULL erased,completed_at FROM tasks").all();
+  return {work,store:stores[0].id,deleted,seq,options,images,removedStaff};
 }
 function verify(db) {
   check(db.prepare("PRAGMA integrity_check").get().integrity_check==="ok");
@@ -60,6 +66,10 @@ function verify(db) {
     db.prepare("SELECT counseling_values,staff_id,nomination,channel FROM visits LIMIT 0").all();
     check(!db.prepare("SELECT 1 FROM visits WHERE NOT json_valid(counseling_values) OR json_type(counseling_values)!='object'").get());
     check(db.prepare("SELECT count(*) n FROM counseling_items WHERE active=1").get().n<=10);
+  }
+  if (has(db,"drafts") || has(db,"tasks")) {
+    check(has(db,"drafts") && has(db,"tasks"));
+    db.prepare("SELECT expires_at FROM agent_tokens LIMIT 0").all();
   }
   if (has(db,"images")) {
     db.prepare("SELECT object_key,kind,visit_id,photo_id,bytes,width,height,state FROM images LIMIT 0").all();
@@ -99,6 +109,24 @@ function replay(db,current) {
     const remove=db.prepare("DELETE FROM visit_options WHERE id=?");
     for (const id of old.options) if (!retained.has(id)) remove.run(id);
   }
+  for (const table of ["drafts","tasks"]) if (old.work[table]) {
+    check(Array.isArray(current.work?.[table]));
+    const retained=new Map(current.work[table].map(r=>[r.id,r]));
+    const remove=db.prepare("DELETE FROM "+table+" WHERE id=?");
+    const erase=db.prepare(table==="drafts"
+      ? "UPDATE drafts SET content=NULL,original=NULL,reason=NULL,status=?,resolved_at=? WHERE id=?"
+      : "UPDATE tasks SET content=NULL,due_date=NULL,completed_at=? WHERE id=?");
+    for (const {id} of old.work[table]) {
+      if (!retained.has(id)) remove.run(id);
+      else {
+        const entry=retained.get(id);
+        if (entry.erased) {
+          if (table==="drafts") erase.run(entry.status,entry.resolved_at,id);
+          else erase.run(entry.completed_at,id);
+        }
+      }
+    }
+  }
   for (const {customer_id:c,visit_id:v} of current.deleted) {
     db.prepare("INSERT OR IGNORE INTO restored_deletions VALUES(?,?)").run(c,v);
     if (old.images) db.prepare(`DELETE FROM images WHERE visit_id IN
@@ -107,6 +135,8 @@ function replay(db,current) {
       db.prepare("DELETE FROM visits WHERE id=? AND customer_id=?").run(v,c);
       check(!db.prepare("SELECT 1 FROM visits WHERE id=?").get(v));
     } else {
+      for (const table of ["drafts","tasks"]) if (old.work[table])
+        db.prepare("DELETE FROM "+table+" WHERE customer_id=?").run(c);
       db.prepare("DELETE FROM visits WHERE customer_id=?").run(c);
       db.prepare("DELETE FROM customers WHERE id=?").run(c);
       check(!db.prepare("SELECT 1 FROM customers WHERE id=?").get(c));

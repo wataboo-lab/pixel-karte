@@ -2,9 +2,9 @@ import { type Context, type Body, body, fail, field, itemName, json, positive } 
 import { audit, staffActor } from '../audit.ts';
 import { deletedStaff } from '../staff.ts';
 
-export async function validateCounseling(ctx: Context, data: Body, previous?: Body) {
+export async function validateCounseling(ctx: Pick<Context,"sql"> & {user?:Context["user"]}, data: Body, previous?: Body) {
   const {sql,user}=ctx;
-  if (data.staff_id === undefined && !previous) data.staff_id=user.id;
+  if (data.staff_id === undefined && !previous && user) data.staff_id=user.id;
   if (data.staff_id !== undefined && data.staff_id !== null) {
     positive(data.staff_id);
     if (data.staff_id !== previous?.staff_id && !await sql(`SELECT id FROM staff WHERE id=? AND active=1 AND NOT (${deletedStaff})`,data.staff_id).first())

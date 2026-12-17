@@ -370,3 +370,26 @@ article .visit-notes p { margin: 6px 0; white-space: pre-wrap; }
 #staff-admin input[type=checkbox] { width: 20px; height: 20px; min-height: 0; display: inline-block; }
 #staff-admin section .row > input[type=text], #staff-admin section .row > input:not([type]) { flex: 1; }
 #staff-admin section .row > input[type=number] { width: 90px; }
+
+.work { min-width: 0; overflow-wrap: anywhere }
+.work .row, .insights > .row { flex-wrap: wrap; gap: 8px; margin-block: 12px }
+.work label { margin-block: 12px }
+.work :is(input,textarea,select,button,summary), #staff-admin label:has(input[type=checkbox]) {
+  min-height: 44px; min-width: 44px; max-width: 100%;
+}
+.work select { display: block; width: 100%; font-size: 16px }
+.work pre, .work-item p { white-space: pre-wrap; font: inherit; margin-block: 10px }
+.work summary { cursor: pointer; padding-block: 10px }
+.work-error { color: #a21515; font-size: 16px; font-weight: 600 }
+.work-error:empty { display: none }
+dialog.work .work-error { position: sticky; top: 0; background: white; padding-block: 10px; z-index: 1 }
+.work-item { display: block; width: 100%; text-align: left; padding: 14px; border: 1px solid var(--line); margin-block: 10px; border-radius: 8px }
+.work-count { display: inline-block; padding: 2px 7px; margin-left: 6px; background: #234b80; color: white; border-radius: 12px; font-size: 13px }
+@media (max-width: 760px) {
+  .insights { padding: 14px; margin-block: 10px }
+  .work-item { padding: 10px }
+}
+.work .review-flag { display: flex; width: fit-content; min-height: 44px; align-items: center; margin: -8px 0 4px auto; cursor: pointer; gap: 6px }
+.work .review-flag input { width: 44px; height: 44px; margin: 0; appearance: none; padding: 0; border: none; display: grid; place-items: center }
+.work .review-flag input::before { content: ""; width: 18px; height: 18px; border: 1px solid #777; border-radius: 4px }
+.work .review-flag input:checked::before { content: "✓"; background: #234b80; color: white; text-align: center; line-height: 18px }

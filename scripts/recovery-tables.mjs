@@ -9,6 +9,8 @@ export const recoveryTables = {
   counseling_items:{mode:"restore",sequence:true,since:9},
   channel_options:{mode:"restore",sequence:true,since:9,reason:"全列を保持（0010以降はsort_orderを含む）"},
   feature_flags:{mode:"restore",since:9},
+  drafts:{mode:"restore",sequence:true,since:11},
+  tasks:{mode:"restore",sequence:true,since:11},
   settings:{mode:"restore",count:true,since:6},
   store_identity:{mode:"restore"},
   deletion_jobs:{mode:"restore",sequence:true},

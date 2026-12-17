@@ -1,0 +1,309 @@
+const kinds={visit:"来店記録",note:"顧客メモに追記",task:"頼まれもの"};
+const sources={manual:"手入力",agent:"エージェント",summary:"要約貼り付け",form:"フォーム",recording:"録音AI"};
+const states={pending:"未確認",approved:"承認済み",rejected:"差し戻し",expired:"期限切れ"};
+const noteFields=[["feature","特徴"],["preference","好み"],["ng_note","NG"],["memo","メモ"]];
+const stamp=s=>s?new Date(s.replace(" ","T")+"Z").toLocaleString("ja-JP"):"—";
+const local=d=>new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+
+export function workScreens({el,row,button,api,owner,actor,format,featureFlags:flags,insightEntry,visitFields,lines,settings,refresh}) {
+  let secret;
+  const modal=el("dialog","","work"),error=el("p","","work-error"),body=el("div");
+  error.setAttribute("role","alert");
+  const close=()=>{
+    if (secret) {secret.value="";secret=null;}
+    modal.close();body.replaceChildren();error.textContent="";
+  };
+  const cancel=button("閉じる",close);
+  modal.append(row(el("h2","確認・入力"),cancel),error,body);
+  modal.oncancel=close;
+  document.body.append(modal);
+  function open(...nodes) {
+    body.replaceChildren(...nodes);
+    error.textContent="";
+    if (!modal.open) modal.showModal();
+    modal.scrollTop=0;
+  }
+  function input(box,label,value="",type="textarea",choices=[]) {
+    const wrap=el("label",label);
+    const node=el(type==="textarea"?"textarea":type==="select"?"select":"input");
+    if (type==="select") for(const [key,name] of choices) {
+      const option=el("option",name);
+      option.value=key;
+      node.append(option);
+    }
+    else if (type!=="textarea") node.type=type;
+    node.value=value ?? "";
+    wrap.append(node);
+    box.append(wrap);
+    return node;
+  }
+  function action(name,fn,cls) {
+    const b=button(name,async()=>{
+      if (modal.hasAttribute("aria-busy")) return;
+      modal.setAttribute("aria-busy","true");
+      b.disabled=true;
+      try {await fn();}
+      finally {b.disabled=false;modal.removeAttribute("aria-busy");}
+    },cls);
+    b.type="button";
+    return b;
+  }
+  async function customer(box,id,changeable) {
+    const current=el("p"),results=el("div");
+    const label=c=>"No. "+c.id+" "+c.name+"　最終来店 "+(c.last_visit?format(c.last_visit):"なし");
+    function pick(c) {
+      id=c?.id ?? null;
+      current.textContent=c?label(c):"顧客未選択";
+      results.replaceChildren();
+    }
+    box.append(current);
+    pick(id?await api("/customers/"+id):null);
+    if (!id || changeable) {
+      const q=input(box,"顧客検索","","search");
+      const search=action("検索",async()=>{
+        const {items}=await api("/customers/search","POST",{q:q.value});
+        results.replaceChildren(...items.map(c=>action(label(c),()=>pick(c))));
+        if (!items.length) results.append(el("p","該当なし"));
+      });
+      box.append(row(search,action("選択を解除",()=>pick(null))),results);
+    }
+    return ()=>id;
+  }
+  async function fields(box,kind,data,reviewable=true,original) {
+    const read=[];
+    let spec=kind==="task"?[["text","内容"],["due_date","期限",0,"date"]]:noteFields;
+    if (kind==="visit") {
+      const [items,staff,channels]=await Promise.all(["/counseling-items","/visit-staff","/channel-options"].map(path=>api(path)));
+      spec=[...visitFields,...items.items.filter(i=>i.active || Object.hasOwn(data.counseling_values ?? {},i.key))
+        .map(i=>["cv_"+i.key,i.label+(i.active?"":"（無効・保持）"),0,"textarea",!i.active])];
+      const options={staff:[["","承認者"],...staff.items.filter(s=>s.selectable || s.id===data.staff_id).map(s=>[s.id,s.display_name])],
+        nomination:[["","未設定"],["指名","指名"],["フリー","フリー"]],
+        hidden:[["","未設定"],...[...new Set([...channels.items.map(c=>c.label),data.channel].filter(Boolean))].map(v=>[v,v])]};
+      spec=spec.map(([k,l,m,t,disabled])=>[k,l,m,options[t]?"select":t,disabled,options[t]]);
+    }
+    for (const [key,label,,type,disabled,choices] of spec) {
+      const cv=key.startsWith("cv_"),array=["courses","retail_items"].includes(key);
+      const old=cv?data.counseling_values?.[key.slice(3)]:data[key];
+      const start=key==="visited_at"?local(old?new Date(old):new Date()):array?(old ?? []).join("\n"):old;
+      const node=input(box,label,start,type,choices);
+      node.readOnly=!!disabled;
+      const initial=cv?original?.counseling_values?.[key.slice(3)]:original?.[key];
+      if (initial!=null && initial!=="" && JSON.stringify(initial)!==JSON.stringify(old))
+        box.append(el("small","投入時　"+(Array.isArray(initial)?initial.join(" / "):initial)));
+      if (reviewable) {
+        const flagged=data.review_fields?.includes(key);
+        const check=el("input");
+        check.type="checkbox";
+        check.checked=!!flagged;
+        check.setAttribute("aria-label",label+"を要確認にする");
+        const labelFlag=el("label","要確認","review-flag");
+        labelFlag.prepend(check);
+        box.append(labelFlag);
+        read.push(out=>{if (check.checked) (out.review_fields ??= []).push(key);});
+        if (flagged || node.value.includes("[要確認]")) {
+          const clear=action(label+"を確認済みにする",()=>{
+            if (node.value.includes("[要確認]")) node.value=node.value.replaceAll("[要確認]","").trim();
+            check.checked=false;
+            clear.remove();
+          });
+          box.append(clear);
+        }
+      }
+      read.push(out=>{
+        const v=node.value;
+        if (cv) {
+          if (v || old!==undefined) (out.counseling_values ??= {})[key.slice(3)]=v;
+        } else if (key==="visited_at") {
+          if (!v) throw Error("来店日時を入力してください。");
+          out[key]=old && start===v?old:new Date(v).toISOString();
+        } else if (array) out[key]=lines(v);
+        else if (type==="number" || key==="staff_id") out[key]=v===""?null:Number(v);
+        else out[key]=v;
+      });
+    }
+    return ()=>{const result=reviewable?{review_fields:[]}:{};for(const fn of read) fn(result);return result;};
+  }
+  let badge;
+  async function count() {
+    if (badge) {
+      try {badge.textContent=String((await api("/drafts?count=1")).pending);}
+      catch(e) {badge.textContent="—";if (!e.message.includes("オフ")) throw e;}
+    }
+  }
+  async function review(box,d,done,paste) {
+    const {kind,content,version,id}=d;
+    box.append(el("h2",kinds[kind]));
+    if (id) {
+      box.append(el("small",sources[d.source]+" ・ "+(d.token_id?"トークン "+d.token_id:"スタッフ "+d.created_by)+" ・ "+stamp(d.created_at)));
+      if (d.original) {
+        const original=el("details");
+        original.append(el("summary","投入時の原文"),el("pre",JSON.stringify(d.original,null,2)));
+        box.append(original);
+      }
+      if (d.status!=="pending") {
+        box.append(el("p",states[d.status]+"　"+stamp(d.resolved_at)+(d.reviewed_by?"　スタッフ "+d.reviewed_by:"")),
+          el("pre",content?JSON.stringify(content,null,2):"内容消去済み"),el("p",d.reason ?? ""));
+        return;
+      }
+    }
+    if (kind==="task" && !flags.tasks) {
+      box.append(el("p","タスクはオフです。内容を確認してください。"),el("pre",content.text));
+      return;
+    }
+    if (kind==="note") box.append(el("small","日付と出典を付け、入力した欄の末尾に追記します。"));
+    const selected=await customer(box,d.customer_id,false);
+    const read=await fields(box,kind,content,true,d.original);
+    const path=id?"/drafts/"+id:"/drafts";
+    const idempotency_key=id?undefined:crypto.randomUUID();
+    async function save(approve) {
+      const data={idempotency_key,customer_id:selected(),kind,version,content:read(),action:approve?"approve":"edit",text:paste};
+      const send=()=>api(paste?"/summary/"+(approve?"apply":"save"):path,"POST",data);
+      try {await send();}
+      catch(e) {
+        if (!e.message.startsWith("同じ日に来店記録")) throw e;
+        if (!confirm(e.message)) return;
+        data.allow_duplicate=true;
+        await send();
+      }
+      box.replaceChildren(el("p",kinds[kind]+(approve?"を反映しました。":"を保存しました。")));
+      await done();
+    }
+    const controls=row();
+    if (flags.drafts) controls.append(action(id?"編集を保存":"下書き保存",()=>save(false)));
+    if (id || paste) controls.append(action(id?"承認して反映":"確認して即反映",()=>save(true),"primary"));
+    box.append(controls);
+    if (id) {
+      const reason=input(box,"差し戻し理由（任意）");
+      box.append(action("差し戻し（却下）",async()=>{
+        await api(path,"POST",{version,action:"reject",reason:reason.value});
+        await done();
+      },"danger"));
+    }
+  }
+  if (flags.drafts) {
+    const entry=insightEntry("下書き",async panel=>{
+      const list=el("div","","work");
+      async function render(status="pending",page=1) {
+        const result=await api("/drafts?status="+status+"&page="+page);
+        badge.textContent=result.pending;
+        list.replaceChildren(el("h2",states[status]));
+        async function showDraft(d) {
+          const box=el("div");
+          await review(box,d,async()=>{close();await render(status,page);await refresh();});
+          open(box);
+        }
+        for (const d of result.items) list.append(action([kinds[d.kind],d.name || "顧客未選択",sources[d.source],stamp(d.created_at)].join("　"),
+          async()=>showDraft(await api("/drafts/"+d.id)),"work-item"));
+        if (!result.items.length) list.append(el("p","該当する下書きはありません。"));
+        if (page>1) list.append(button("前へ",()=>render(status,page-1)));
+        if (result.more) list.append(button("次へ",()=>render(status,page+1)));
+        const add=row();
+        for (const kind of Object.keys(kinds)) if (kind!=="task" || flags.tasks)
+          add.append(action("＋ "+kinds[kind],()=>showDraft({kind,content:{}})));
+        list.append(add);
+      }
+      panel.append(row(...Object.keys(states).filter(s=>s!=="expired" || owner).map(s=>button(states[s],()=>render(s)))),list);
+      await render();
+    });
+    badge=el("span","0","work-count");
+    entry.append(badge);
+  }
+  if (flags.tasks) insightEntry("タスク",async panel=>{
+    const list=el("div","","work");
+    async function edit(t={}) {
+      const box=el("div");
+      box.append(el("h2","タスク"+(t.id?"編集":"追加")));
+      const selected=await customer(box,t.customer_id,true);
+      const read=await fields(box,"task",{text:t.content,due_date:t.due_date},false);
+      box.append(action("保存",async()=>{
+        await api(t.id?"/tasks/"+t.id:"/tasks",t.id?"PUT":"POST",{...read(),customer_id:selected(),version:t.version});
+        close();await render();
+      },"primary"));
+      open(box);
+    }
+    async function render(done=false) {
+      const result=await api("/tasks?done="+Number(done));
+      list.replaceChildren(el("h2",done?"完了済み":"未完了"));
+      for (const t of result.items) {
+        const item=el("div","","work-item"),controls=row();
+        item.append(el("small",[t.name,t.due_date,t.overdue?"期限超過":"",sources[t.source],done?stamp(t.completed_at):""].filter(Boolean).join("　"),t.overdue?"work-error":""),
+          el("p",t.content ?? "内容消去済み"),controls);
+        if (!done) controls.append(action("✓ 完了",async()=>{
+          await api("/tasks/"+t.id,"POST",{action:"complete",version:t.version});await render();
+        }),action("編集",()=>edit(t)));
+        if (owner || t.created_by===actor) controls.append(action("削除",async()=>{
+          if (confirm("タスクを削除しますか？")) {await api("/tasks/"+t.id,"DELETE");await render(done);}
+        },"danger"));
+        list.append(item);
+      }
+      if (!result.items.length) list.append(el("p","該当するタスクはありません。"));
+    }
+    panel.append(row(button("未完了",()=>render()),button("完了済み",()=>render(true)),action("＋ 追加",()=>edit(),"primary")),list);
+    await render();
+  });
+  function pasteButton(id,time) {
+    return action("要約を貼り付け",()=>{
+      const box=el("div"),groups=el("div");
+      box.append(el("small","顧客音声を外部AIに渡す利用は公式には推奨しません。"));
+      const text=input(box,"要約（20,000文字まで）");
+      text.rows=7;
+      text.oninput=()=>groups.replaceChildren();
+      box.append(action("振り分けて確認",async()=>{
+        const source=text.value;
+        const {items}=await api("/summary/preview","POST",{text:source});
+        groups.replaceChildren();
+        for(const item of items) {
+          const group=el("div","","work-item");
+          if (item.kind==="visit" && time?.value) item.content.visited_at=new Date(time.value).toISOString();
+          await review(group,{...item,customer_id:id},async()=>{
+            if (time && item.kind==="visit") time.closest("dialog")?.close();
+            await count();await refresh();
+          },source);
+          if (source===text.value) groups.append(group);
+        }
+      }),groups);
+      open(box);
+    });
+  }
+  if (flags.summary) {
+    const template=el("section");
+    template.append(el("h2","外部AIへの指示文"));
+    const copy=input(template,"指示文テンプレート","会話に出ていないアレルギー・薬剤名・配合・金額を作らない。不確かなら [要確認] を付ける。見出し形式で出す。例：各項目を改行し、【悩み】【希望】【提案】【次回提案】【メモ】【コース】【コース料金】【物販】【物販料金】【頼まれもの】【特徴】【好み】【NG】のうち該当するものだけを書く。料金は明示された円単位の整数のみ。");
+    copy.readOnly=true;copy.rows=5;
+    const notice=el("small");
+    template.append(button("指示文をコピー",async()=>{await navigator.clipboard.writeText(copy.value);notice.textContent="コピーしました。";}),notice);
+    if (owner) settings.append(template);
+    else insightEntry("指示文",panel=>panel.append(template));
+  }
+  function hideSecret() {if (secret) close();}
+  if (owner) {
+    const box=el("section","","work"),tokens=el("div");
+    box.append(el("h2","エージェント用トークン"));
+    const name=input(box,"用途名","","text");
+    const days=input(box,"有効期限","30","select",[["30","30日"],["90","90日"],["","無期限"]]);
+    async function load() {
+      const {items}=await api("/agent-tokens");
+      tokens.replaceChildren();
+      for(const t of items) tokens.append(row(el("small",t.name+" #"+t.id+"　"+(t.scope?"":"権限なし・再発行が必要　")+
+        "期限 "+(t.expires_at?stamp(t.expires_at):"なし")+"　最終使用 "+stamp(t.last_used_at)),
+        action("失効",async()=>{if (confirm("このトークンを失効しますか？")) {await api("/agent-tokens/"+t.id,"DELETE");await load();}})));
+    }
+    box.append(row(action("発行",async()=>{
+      const result=await api("/agent-tokens","POST",{name:name.value,expires_days:Number(days.value)||null});
+      if (document.hidden) {
+        await load();
+        tokens.prepend(el("p","発行中に画面が非表示になりました。発行した #"+result.id+" を失効して再発行してください。"));
+        return;
+      }
+      const panel=el("div");
+      secret=input(panel,"発行直後のみ表示します。安全に保管してください。",result.token);
+      secret.readOnly=true;
+      panel.append(button("コピー",()=>navigator.clipboard.writeText(secret.value)));
+      open(panel);
+      name.value="";
+      await load();
+    }),action("一覧・失効",load)),tokens);
+    settings.append(box);
+  }
+  return {modal,error,count,close,pasteButton,hideSecret};
+}

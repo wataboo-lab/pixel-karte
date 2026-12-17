@@ -1,3 +1,5 @@
+import { drafts } from "./routes/drafts.ts";
+import { tasks } from "./routes/tasks.ts";
 import { featureGuard, features } from "./routes/features.ts";
 import { compare } from "./routes/compare.ts";
 import { csvApi } from "./routes/csv.ts";
@@ -26,6 +28,9 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
   const ctx = {req,db,user,auth,bucket,url,path,method,sql};
   if (path==="/feature-flags") return features(ctx);
   await featureGuard(ctx);
+  const work=/^\/(drafts|tasks)(?:\/([1-9]\d*))?$/.exec(path);
+  if (work) return (work[1]==="drafts"?drafts:tasks)(ctx,work[2]?positive(Number(work[2])):null);
+  if (/^\/summary\/(preview|save|apply)$/.test(path)) return drafts(ctx,null);
   if (path==="/photo-compare") return compare(ctx);
   if (path.startsWith("/csv/")) return csvApi(ctx);
   if (path==="/lists") return lists(ctx);
@@ -134,7 +139,7 @@ async function handle(req: Request, env: Env) {
 }
 
 function auditArea(path:string) {
-  for (const [prefix,area] of [["counseling-items","counseling_items"],["channel-options","channel_options"],["feature-flags","feature_flags"],["lists","lists"],["reports","reports"],["csv","csv"],["photo-compare","images"]])
+  for (const [prefix,area] of [["drafts","drafts"],["summary","drafts"],["tasks","tasks"],["counseling-items","counseling_items"],["channel-options","channel_options"],["feature-flags","feature_flags"],["lists","lists"],["reports","reports"],["csv","csv"],["photo-compare","images"]])
     if (path===`/api/v1/${prefix}` || path.startsWith(`/api/v1/${prefix}/`)) return area;
   if (path.startsWith("/api/v1/agent-tokens")) return "agent_tokens";
   if (path.startsWith("/api/v1/agent/")) return "agent";

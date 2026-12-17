@@ -113,7 +113,7 @@ test("版は最新番号に一致しスタッフ限定、診断はオーナー�
   assert.equal(SCHEMA_VERSION,Number(files.at(-1).slice(0,4)));
   assert.equal((await request("","/version")).status,401);
   assert.deepEqual(await (await request("staff","/version")).json(),
-    {app_version:"0.2.1",schema_version:SCHEMA_VERSION,features:[]});
+    {app_version:"0.3.0",schema_version:SCHEMA_VERSION,features:[]});
   assert.equal((await request("staff","/diagnostics")).status,403);
   assert.equal((await request("owner","/version","POST",{})).status,405);
   assert.deepEqual(db.prepare("SELECT target_type,result FROM audit_events ORDER BY id").all().map(Object.values),
@@ -139,11 +139,12 @@ test("オーナーだけが発行・失効でき、平文は一回限りでス�
   assert.ok(/^pk_agent_[1-9]\d*\.[a-f0-9]{64}$/.test(token));
   const row=db.prepare("SELECT * FROM agent_tokens").get();
   assert.ok(row.token_hash===createHash("sha256").update(token).digest("hex"));
-  assert.equal(row.scope,"");
+  assert.equal(row.scope,"customers:search drafts:create drafts:status");
   assert.equal(row.last_used_at,null);
   const bearer={Authorization:"Bearer "+token};
   assert.equal((await request("", "/customers","GET",undefined,bearer)).status,401);
-  assert.equal((await request("owner",path,"GET")).status,405);
+  assert.deepEqual(Object.keys((await (await request("owner",path,"GET")).json()).items[0]).sort(),
+    ["created_at","expires_at","id","last_used_at","name","scope"]);
   const probe=headers=>worker.fetch(new Request("http://localhost/api/v1/agent/customers",
     {method:"POST",headers}),{DB,DEV_USER_EMAIL:"owner@example.test"});
   assert.equal((await probe({})).status,401);
