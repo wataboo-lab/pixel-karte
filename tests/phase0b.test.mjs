@@ -65,8 +65,8 @@ test('項目の追加・不変キー・改名・並び替え・重複禁止・10
   await call('/counseling-items','POST',{label:'入れ替え'});
   await call('/counseling-items/'+item.id,'PUT',{active:1},409);
   assert.ok(db.prepare("SELECT count(*) n FROM audit_events WHERE target_type='counseling_items' AND result='ok'").get().n>=9);
-  const channel=await call('/channel-options','POST',{label:'架空経路'},200,'staff');
-  await call('/channel-options/'+channel.id,'DELETE',undefined,200,'staff');
+  const channel=await call('/channel-options','POST',{label:'架空経路'},200,'owner');
+  await call('/channel-options/'+channel.id,'DELETE',undefined,200,'owner');
 });
 test('JSTの休眠・誕生月・平均間隔、来店0回・削除待ち除外',async t=>{
   const {db,call,create,visit}=fixture(t);await create();
@@ -149,7 +149,7 @@ test('スタッフ権限と未認証拒否、オプションオフで各API拒�
   }
   assert.equal((await call('/customers/1')).ng_note,'架空NG');
   assert.equal(db.prepare("SELECT count(*) n FROM audit_events WHERE target_type='feature_flags' AND result='ok'").get().n,8);
-  assert.equal((await call('/counseling-items','GET',undefined,200,'staff')).items.length,4);
+  assert.equal((await call('/counseling-items','GET',undefined,200,'owner')).items.length,4);
 });
 test('バックアップ復元で新項目・項目マスター・経路・フラグを保持し後発削除を再適用、旧8も移行可能',t=>{
   const dir=mkdtempSync('/var/tmp/pixel-0b-recovery-');t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -160,7 +160,7 @@ test('バックアップ復元で新項目・項目マスター・経路・フ�
     INSERT INTO customers(name,kana,phone,email,address,memo,ng_note,preference,feature) VALUES('架空保持','','','','','','NG','好み','特徴'),('架空削除','','','','','','消す','','');
     INSERT INTO visits(customer_id,visited_at,course,memo,counseling_values,staff_id,nomination,channel) VALUES(1,'2026-12-01T00:00:00Z','','','{"next_proposal":"次回","concern":"悩み"}',2,'指名','架空経路'),(2,'2026-12-01T00:00:00Z','','','{"request":"消す"}',NULL,'','');
     UPDATE counseling_items SET label='改名済み',active=0 WHERE key='concern';
-    INSERT INTO channel_options(label) VALUES('架空経路');UPDATE feature_flags SET enabled=0 WHERE key='csv';`;
+    INSERT INTO channel_options(label,sort_order) VALUES('架空経路',42);UPDATE feature_flags SET enabled=0 WHERE key='csv';`;
   writeFileSync(path('old.sql'),base);run('backup',path('old.sql'),path('old.log'),path('old.enc'));
   writeFileSync(path('new.sql'),base+'INSERT INTO deletion_jobs(actor_id,customer_id,affected) VALUES(1,2,1);');
   const latest=run('backup',path('new.sql'),path('new.log'),path('new.enc'));
@@ -169,7 +169,7 @@ test('バックアップ復元で新項目・項目マスター・経路・フ�
   assert.equal(db.prepare('SELECT count(*) n FROM customers').get().n,1);assert.equal(db.prepare('SELECT count(*) n FROM visits').get().n,1);
   const c=db.prepare('SELECT * FROM customers').get();assert.equal(c.ng_note,'NG');assert.equal(c.preference,'好み');assert.equal(c.feature,'特徴');
   const v=db.prepare('SELECT * FROM visits').get();assert.deepEqual(JSON.parse(v.counseling_values),{next_proposal:'次回',concern:'悩み'});assert.equal(v.staff_id,2);assert.equal(v.nomination,'指名');assert.equal(v.channel,'架空経路');
-  assert.equal(db.prepare("SELECT label,active FROM counseling_items WHERE key='concern'").get().label,'改名済み');assert.equal(db.prepare("SELECT enabled FROM feature_flags WHERE key='csv'").get().enabled,0);assert.ok(db.prepare("SELECT id FROM channel_options WHERE label='架空経路'").get());
+  assert.equal(db.prepare("SELECT label,active FROM counseling_items WHERE key='concern'").get().label,'改名済み');assert.equal(db.prepare("SELECT enabled FROM feature_flags WHERE key='csv'").get().enabled,0);assert.equal(db.prepare("SELECT sort_order FROM channel_options WHERE label='架空経路'").get().sort_order,42);
   writeFileSync(path('v8.sql'),migrations.slice(0,8).join('\n')+readFileSync('tests/staff.sql','utf8')+"UPDATE store_identity SET id='fictional-v8';");
   const old=run('backup',path('v8.sql'),path('v8.log'),path('v8.enc'));run('restore',path('v8.enc'),path('v8.log'),path('out8'),old.journal);
   const db8=new DatabaseSync(path('out8'));try{db8.exec(migrations[8]);assert.equal(db8.prepare('SELECT count(*) n FROM counseling_items').get().n,4);assert.equal(db8.prepare('SELECT sum(enabled) n FROM feature_flags').get().n,4);}finally{db8.close();}
@@ -198,7 +198,7 @@ async function uiFixture(t, user='staff') {
 }
 test('画面: 前回コピーは料金・コース・物販・メモのみ→通常登録、当日・担当・カウンセリング等は初期値',async t=>{
   const u=await uiFixture(t);await u.create();
-  await u.visit({visited_at:'2025-01-01T00:00:00Z',courses:['架空コース'],retail_items:['架空商品'],course_price:0,retail_price:100,memo:'前回架空メモ',staff_id:2,nomination:'指名',channel:'前回経路',counseling_values:{concern:'コピー不可',next_proposal:'前回提案'}});
+  await u.visit({visited_at:'2025-01-01T00:00:00Z',courses:['架空コース'],retail_items:['架空商品'],course_price:0,retail_price:100,memo:'前回架空メモ',staff_id:2,nomination:'指名',channel:'Instagram',counseling_values:{concern:'コピー不可',next_proposal:'前回提案'}});
   u.context.edit({},1);await u.flush();
   const fields=()=>descendants(u.get('#fields'));const input=name=>fields().find(n=>n.name===name);
   const copy=fields().find(n=>n.textContent==='前回をコピー');assert.ok(copy);await copy.onclick();
@@ -300,3 +300,59 @@ for (const deleted of [false,true]) {
     assert.equal(saved.staff_id,2);assert.equal(saved.memo,'架空画面編集');
   });
 }
+
+test('経路: オーナー限定の追加・削除・並び替え、全員の読取と監査',async t=>{
+  const {db,call}=fixture(t);
+  const initial=(await call('/channel-options','GET',undefined,200,'staff')).items;
+  assert.deepEqual(initial.map(i=>i.label),['紹介','Instagram','LINE','Google','ホットペッパー','その他']);
+  await call('/channel-options','POST',{label:'架空拒否'},403,'staff');
+  await call('/channel-options/1','DELETE',undefined,403,'staff');
+  await call('/channel-options/1','PUT',{sort_order:99},403,'staff');
+  assert.equal((await call('/channel-options')).items.length,6);
+  const added=await call('/channel-options','POST',{label:'架空追加経路'});
+  assert.equal((await call('/channel-options')).items.at(-1).id,added.id);
+  await call('/channel-options/'+added.id,'PUT',{sort_order:0});
+  assert.equal((await call('/channel-options')).items[0].id,added.id);
+  await call('/channel-options/'+added.id,'PUT',{sort_order:1.5},400);
+  await call('/channel-options/'+added.id,'PUT',{move:'down'});
+  assert.equal((await call('/channel-options')).items[1].id,added.id);
+  await call('/channel-options/'+added.id,'DELETE');
+  const audit=db.prepare("SELECT action,result FROM audit_events WHERE target_type='channel_options' AND result='ok' ORDER BY id").all();
+  assert.deepEqual(audit.map(a=>a.action),['create','update','update','delete']);
+});
+test('経路: 候補外の新規値は拒否、既存値・省略・空・候補への変更は許可',async t=>{
+  const {db,call,create,visit}=fixture(t);await create();
+  await call('/customers/1/visits','POST',{visited_at:'2026-12-01T00:00:00Z',channel:'架空旧経路'},400);
+  const v=await visit({channel:'Instagram'});
+  db.prepare('UPDATE visits SET channel=? WHERE id=?').run('架空旧経路',v.id);
+  const path='/customers/1/visits/'+v.id;
+  let old=await call(path);
+  old=await call(path,'PUT',{...old,memo:'架空変更'});assert.equal(old.channel,'架空旧経路');
+  const {channel,...omitted}=old;
+  old=await call(path,'PUT',omitted);assert.equal(old.channel,'架空旧経路');
+  await call(path,'PUT',{...old,channel:'別の架空経路'},400);
+  old=await call(path,'PUT',{...old,channel:'LINE'});assert.equal(old.channel,'LINE');
+  old=await call(path,'PUT',{...old,channel:''});assert.equal(old.channel,'');
+});
+test('0010は候補の順序・既存値を保持し列だけを追加する',()=>{
+  const db=new DatabaseSync(':memory:');try {
+    db.exec(migrations.slice(0,9).join('\n'));
+    const before=db.prepare('SELECT * FROM channel_options ORDER BY id').all();
+    const root=db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='channel_options'").get().rootpage;
+    db.exec(migrations[9]);
+    assert.equal(db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='channel_options'").get().rootpage,root);
+    assert.deepEqual(db.prepare('SELECT id,label FROM channel_options ORDER BY sort_order,id').all(),before);
+  }finally{db.close();}
+});
+test('画面: 経路は隠し値と選択チップ、再タップ解除・未設定・過去値保持',async t=>{
+  const u=await uiFixture(t);
+  u.context.edit({id:99,channel:'架空旧経路',visited_at:'2026-12-01T00:00:00Z'},1);
+  await u.flush();
+  const input=descendants(u.get('#fields')).find(n=>n.name==='channel');assert.equal(input.type,'hidden');assert.equal(input.value,'架空旧経路');
+  const choices=u.context.channelChoices(input,[{label:'LINE'},{label:'紹介'}],'架空旧経路');
+  assert.deepEqual(choices.children.map(n=>n.textContent),['未設定','LINE','紹介','現在値：架空旧経路']);
+  assert.equal(choices.children[3]['aria-pressed'],'true');
+  await choices.children[1].onclick();assert.equal(input.value,'LINE');assert.equal(choices.children[1]['aria-pressed'],'true');
+  await choices.children[1].onclick();assert.equal(input.value,'');assert.equal(choices.children[0]['aria-pressed'],'true');
+  await choices.children[2].onclick();await choices.children[0].onclick();assert.equal(input.value,'');
+});

@@ -7,7 +7,7 @@ export const recoveryTables = {
   visit_options:{mode:"restore",count:true,sequence:true,since:3},
   images:{mode:"restore",count:true,sequence:true,since:4,reason:"台帳のみ。R2実体は別保管"},
   counseling_items:{mode:"restore",sequence:true,since:9},
-  channel_options:{mode:"restore",sequence:true,since:9},
+  channel_options:{mode:"restore",sequence:true,since:9,reason:"全列を保持（0010以降はsort_orderを含む）"},
   feature_flags:{mode:"restore",since:9},
   settings:{mode:"restore",count:true,since:6},
   store_identity:{mode:"restore"},
