@@ -64,5 +64,5 @@ export async function customerSummary(ctx: Context, id: number) {
   return {...stats,proposal};
 }
 export async function roster(ctx: Context) {
-  return json({items:(await ctx.sql(`SELECT id,CASE WHEN ${deletedStaff} THEN '（削除済みスタッフ）' ELSE display_name END display_name,active FROM staff ORDER BY id`).all()).results});
+  return json({items:(await ctx.sql(`SELECT id,CASE WHEN ${deletedStaff} THEN '（削除済みスタッフ）' ELSE display_name END display_name,active,(active=1 AND NOT (${deletedStaff})) selectable FROM staff ORDER BY id`).all()).results});
 }

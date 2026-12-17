@@ -181,7 +181,7 @@ function domNode(tag='div') {
   return n;
 }
 function descendants(n) {return [n,...n.children.flatMap(descendants)];}
-async function uiFixture(t) {
+async function uiFixture(t, user='staff') {
   const f=fixture(t), nodes=new Map();let saved;
   const get=k=>{if(!nodes.has(k)) nodes.set(k,domNode());return nodes.get(k);};
   const context={document:{body:domNode(),querySelector:get,querySelectorAll:()=>[],createElement:domNode,addEventListener(){}},window:{scrollTo(){},addEventListener(){}},setInterval(){},location:{origin:'http://localhost',reload(){}},matchMedia:()=>({matches:false}),confirm:()=>true,
@@ -190,7 +190,7 @@ async function uiFixture(t) {
       if (path==='/api/v1/me') return Response.json({id:1,role:'staff',shop_name:'架空店'});
       const data=options.body ? JSON.parse(options.body):undefined;
       if (path.includes('/visits') && options.method==='POST') saved=data;
-      return f.raw(path.slice('/api/v1'.length),options.method??'GET',data,'staff');
+      return f.raw(path.slice('/api/v1'.length),options.method??'GET',data,user);
     }};
   const vm=await import('node:vm');const sandbox=vm.createContext(context);vm.runInContext(readFileSync('public/app.js','utf8'),sandbox);
   for(let i=0;i<10;i++) await new Promise(resolve=>setImmediate(resolve));
@@ -251,3 +251,52 @@ test('CSV確定直前の競合では新規・更新と監査をまとめてロ�
   assert.equal(db.prepare('SELECT name FROM customers').get().name,'架空テスト');
   assert.equal(db.prepare("SELECT count(*) n FROM audit_events WHERE action='import'").get().n,0);
 });
+
+for (const deleted of [false,true]) {
+  const label=deleted ? '削除済み' : '無効化';
+  const disable=db=>db.exec(deleted
+    ? "UPDATE staff SET email='deleted:' || id,display_name='削除済み',active=0 WHERE id=2"
+    : 'UPDATE staff SET active=0 WHERE id=2');
+  test(`担当API: ${label}スタッフの新規割当を拒否し、既存担当の保持・解除・変更を許可`,async t=>{
+    const {db,call,create,visit}=fixture(t);await create();
+    const old=await visit({staff_id:2});const other=await visit({staff_id:1});
+    disable(db);
+    const staff=(await call('/visit-staff')).items.find(s=>s.id===2);
+    assert.equal(staff.selectable,0);
+    if (deleted) assert.equal(staff.display_name,'（削除済みスタッフ）');
+    const path='/customers/1/visits/';
+    await call('/customers/1/visits','POST',{visited_at:old.visited_at,staff_id:2},400);
+    await call(path+other.id,'PUT',{...other,staff_id:2},400);
+    const kept=await call(path+old.id,'PUT',{...old,memo:'架空編集'});
+    assert.equal(kept.staff_id,2);assert.equal(kept.memo,'架空編集');
+    const omitted=await call(path+old.id,'PUT',{visited_at:old.visited_at,version:kept.version,memo:'架空省略'});
+    assert.equal(omitted.staff_id,2);
+    const cleared=await call(path+old.id,'PUT',{...omitted,staff_id:null});
+    assert.equal(cleared.staff_id,null);
+    await call(path+old.id,'PUT',{...cleared,staff_id:2},400);
+    assert.equal((await call(path+old.id,'PUT',{...cleared,staff_id:1})).staff_id,1);
+    assert.equal((await visit({staff_id:1})).staff_id,1);
+  });
+  test(`画面: ${label}スタッフは候補に出さず過去担当の表示と編集保存を保持`,async t=>{
+    const u=await uiFixture(t,'owner');await u.create();const old=await u.visit({staff_id:2});
+    disable(u.db);
+    const roster=(await u.call('/visit-staff')).items;
+    const name=roster.find(s=>s.id===2).display_name;
+    (await import('node:vm')).runInContext('visitStaff='+JSON.stringify(roster),u.sandbox);
+    await u.context.show(1);
+    assert.ok(descendants(u.get('#detail')).some(n=>n.textContent?.includes('担当　'+name)));
+    const input=()=>descendants(u.get('#fields')).find(n=>n.name==='staff_id');
+    u.context.edit({},1);
+    assert.deepEqual(input().children.map(n=>String(n.value)),['1','']);
+    u.context.edit(old,1);
+    assert.equal(String(input().value),'2');
+    const current=input().children.find(n=>n.value==='2');
+    assert.equal(current.textContent,name);assert.equal(current.hidden,true);
+    assert.ok(!current.disabled); // An enabled hidden option remains part of FormData.
+    assert.ok(input().children.filter(n=>!n.hidden).every(n=>String(n.value)!=='2'));
+    descendants(u.get('#fields')).find(n=>n.name==='memo').value='架空画面編集';
+    await u.get('#editor').onsubmit();
+    const saved=(await u.call('/customers/1/visits')).items.find(v=>v.id===old.id);
+    assert.equal(saved.staff_id,2);assert.equal(saved.memo,'架空画面編集');
+  });
+}
