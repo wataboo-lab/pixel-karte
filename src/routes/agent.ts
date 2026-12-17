@@ -1,21 +1,33 @@
+import { cleanup, customerRow, submission, validate } from "./drafts.ts";
+import { customerId, visible } from "./tasks.ts";
+import { kana } from "./customers.ts";
+import { requireFeature } from "./features.ts";
+import type { Body } from "../http.ts";
 import { audit, staffActor } from "../audit.ts";
 import { staffGuard } from "../auth.ts";
 import { body, fail, field, json, positive, type Context } from "../http.ts";
 import { attempts, digest, equal, random } from "../password.ts";
 
+const scope="customers:search drafts:create drafts:status";
+
 export async function manageTokens({req,db,user,auth,sql,method}:Context, part?:string) {
   if (user.role!=="owner") fail(403,"オーナー専用です。");
   const {guard,args}=staffGuard(user.id,auth);
+  if (!part && method==="GET") return json({items:(await sql(
+    "SELECT id,name,scope,created_at,last_used_at,expires_at FROM agent_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC"
+  ).all()).results});
   if (!part && method==="POST") {
     const data=await body(req);
     const name=field(data,"name",80,true);
     if (data.scope!==undefined || /[\r\n]|pk_agent_/i.test(name)) fail(400,"用途を確認してください。");
+    const days=data.expires_days===undefined?30:data.expires_days;
+    if (days!==null && days!==30 && days!==90) fail(400,"有効期限を確認してください。");
     // Public lookup ID is independent of the 256-bit secret.
     const id=parseInt(random(6),16)+1;
     const token="pk_agent_"+id+"."+random(32);
     const [created]=await db.batch([
-      sql(`INSERT INTO agent_tokens(id,name,token_hash) SELECT ?,?,? WHERE ${guard} RETURNING id`,
-        id,name,await digest(token),...args),
+      sql(`INSERT INTO agent_tokens(id,name,token_hash,scope,expires_at) SELECT ?,?,?,?,datetime('now',?) WHERE ${guard} RETURNING id`,
+        id,name,await digest(token),scope,days===null?null:"+"+days+" days",...args),
       audit(db,staffActor(user.id),"issue","agent_tokens",{id,onMiss:"skip"})
     ]);
     if (!created.results.length) fail(403,"オーナー専用です。");
@@ -48,15 +60,77 @@ export async function agentEntry(req:Request,db:D1Database) {
   const id=Number(match[2]);
   const key=await digest("agent-id:"+id);
   const [attempt,rows]=await db.batch<{token_hash:string}>([reserve(key,5),
-    sql("SELECT token_hash FROM agent_tokens WHERE id=? AND revoked_at IS NULL",id)]);
+    sql("SELECT token_hash FROM agent_tokens WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP)",id)]);
   const expected=rows.results[0]?.token_hash;
   if (!equal(await digest(match[1]),expected ?? "0".repeat(64)) || !expected || !attempt.results.length) deny();
-  const [used]=await db.batch([
-    sql("UPDATE agent_tokens SET last_used_at=CURRENT_TIMESTAMP WHERE id=? AND revoked_at IS NULL RETURNING id",id),
-    audit(db,{type:"agent",ref:String(id)},"request","agent",{result:"denied",onMiss:"skip"}),
+  const [used]=await db.batch<Body>([
+    sql("UPDATE agent_tokens SET last_used_at=CURRENT_TIMESTAMP WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP) RETURNING scope",id),
     sql("DELETE FROM login_attempts WHERE key=?",key),
     sql("UPDATE login_attempts SET attempts=attempts-1 WHERE key=? AND attempts>0",ip)
   ]);
   if (!used.results.length) deny();
-  fail(403,"許可されていない操作です。");
+  const actor={type:"agent" as const,ref:String(id)};
+  try {
+    const path=new URL(req.url).pathname.slice("/api/v1/agent".length);
+    const status=/^\/drafts\/([1-9]\d*)$/.exec(path);
+    const op=req.method==="POST" && path==="/customers/search"?"customers:search":
+      req.method==="POST" && path==="/drafts"?"drafts:create":req.method==="GET" && status?"drafts:status":"";
+    if (!op || !String(used.results[0].scope).split(" ").includes(op)) fail(403,"許可されていない操作です。");
+    await requireFeature(sql,"agent");
+    await requireFeature(sql,"drafts");
+    if (status) {
+      await cleanup({sql,db});
+      const draft=positive(Number(status[1]));
+      const row=await sql("SELECT status,kind FROM drafts WHERE id=? AND token_id=?",draft,id).first();
+      if (!row) fail(404,"下書きが見つかりません。");
+      if (row.kind==="task") await requireFeature(sql,"tasks");
+      await audit(db,actor,"status","drafts",{id:draft}).run();
+      return json({id:draft,status:row.status});
+    }
+    const input=await body(req,65536);
+    // Count and reserve inside one statement. Replays and failed inserts consume no quota.
+    const usage=`(SELECT count(*) FROM audit_events WHERE actor_type='agent' AND actor_ref=? AND action=?
+      AND result='ok' AND occurred_at>=datetime('now','+9 hours','start of day','-9 hours'))`;
+    if (op==="customers:search") {
+      const q=field(input,"q",100,true).normalize("NFKC");
+      const phone=/^[0-9() +\-]+$/.test(q);
+      const digits=q.replace(/\D/g,"");
+      const normalized=kana(q);
+      if (phone?digits.length<4:[...normalized].length<2) fail(400,"名前・かなは2文字、電話番号は4桁以上必要です。");
+      const [log,rows]=await db.batch([
+        sql(`INSERT INTO audit_events(actor_type,actor_ref,action,target_type,result)
+          SELECT 'agent',?,'search','customers','ok' WHERE ${usage}<200 RETURNING id`,actor.ref,actor.ref,"search"),
+        sql(`SELECT id,name,kana,(SELECT date(max(visited_at),'+9 hours') FROM visible_visits WHERE customer_id=c.id) last_visit
+          FROM visible_customers c WHERE changes()=1 AND ${phone?
+          "instr(replace(replace(replace(replace(phone,'-',''),' ',''),'(',''),')',''),?)":
+          "(instr(name,?) OR instr(kana,?))"} ORDER BY id DESC LIMIT 20`,...phone?[digits]:[q,normalized])
+      ]);
+      if (!log.results.length) fail(429,"本日の顧客検索は200回までです。");
+      return json({items:rows.results});
+    }
+    if (input.schema_version!==1 || Object.keys(input).some(k=>!["schema_version","kind","customer_id","content","idempotency_key"].includes(k)))
+      fail(400,"schema_version は1、指定項目のみ送信してください。");
+    if (/pk_agent_\d+\.[a-f0-9]{64}/i.test(JSON.stringify(input))) fail(400,"資格情報は保存できません。");
+    const c=customerId(input.customer_id);
+    if (input.kind==="task") await requireFeature(sql,"tasks");
+    const {key,hash,replay}=await submission(sql,"agent",id,input,"submit");
+    const existing=await replay();
+    if (existing) return existing;
+    await customerRow(sql,c);
+    const content=JSON.stringify(await validate(sql,input.kind,input.content));
+    const [created]=await db.batch<Body>([
+      sql(`INSERT INTO drafts(customer_id,kind,source,token_id,content,original,idempotency_key,payload_hash)
+        SELECT ?,?,'agent',?,?,?,?,? WHERE ${visible} AND ${usage}<100 ON CONFLICT DO NOTHING RETURNING id`,
+        c,input.kind,id,content,JSON.stringify(input.content),key,hash,c,c,actor.ref,"submit"),
+      audit(db,actor,"submit","drafts",{insertedId:true,onMiss:"skip"})
+    ]);
+    if (created.results.length) return json({id:created.results[0].id},{status:201});
+    const retry=await replay();
+    if (retry) return retry;
+    await customerRow(sql,c);
+    fail(429,"本日の投入は100件までです。");
+  } catch (error) {
+    await audit(db,actor,"request","agent",{result:"denied"}).run();
+    throw error;
+  }
 }

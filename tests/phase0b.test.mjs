@@ -204,7 +204,7 @@ test('画面: 前回コピーは料金・コース・物販・メモのみ→通
   const copy=fields().find(n=>n.textContent==='前回をコピー');assert.ok(copy);await copy.onclick();
   assert.equal(input('courses').value,'架空コース');assert.equal(input('retail_items').value,'架空商品');assert.equal(String(input('course_price').value),'0');assert.equal(input('memo').value,'前回架空メモ');
   assert.equal(input('staff_id').value,1);assert.equal(input('channel').value,'');assert.equal(input('nomination').value,'');assert.equal(input('cv_concern').value,'');assert.equal(input('cv_next_proposal').value,'');
-  assert.equal(input('visited_at').value.slice(0,10),new Date().toISOString().slice(0,10));
+  assert.equal(input('visited_at').value.slice(0,10),new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo'}).format(new Date()));
   await u.get('#editor').onsubmit();assert.equal(u.saved().memo,'前回架空メモ');assert.equal(u.saved().staff_id,1);
   const history=await u.call('/customers/1/visits');assert.equal(history.items.length,2);assert.equal(history.items[0].counseling_values.concern,'');
   await u.create();u.context.edit({},2);await u.flush();assert.equal(fields().some(n=>n.textContent==='前回をコピー'),false);

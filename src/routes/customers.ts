@@ -5,7 +5,7 @@ import { deletion } from "../deletion.ts";
 import { draftVisit, readVisit, visit } from "./visits.ts";
 import { type Context, body, fail, json, type Body, field, positive } from "../http.ts";
 
-function kana(value: string) {
+export function kana(value: string) {
   return value.normalize("NFKC").replace(/\s/g, "").replace(/[ぁ-ゖ]/g,
     c => String.fromCharCode(c.charCodeAt(0) + 96));
 }

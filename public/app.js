@@ -13,6 +13,7 @@ function row(...children) {
   return box;
 }
 function errorBox() {
+  if (work?.modal.open) return work.error;
   if (media?.modal.open) return media.error;
   return $(dialog.open ? "dialog p" : "#error");
 }
@@ -29,6 +30,7 @@ function button(label, fn, cls) {
   b.onclick = run(fn);
   return b;
 }
+let work;
 let media;
 let compareSelection;
 let insightPanels = [];
@@ -43,6 +45,7 @@ function lock(notify = false) {
   owner = false;
   selected = actor = null;
   query = "";
+  work?.close();
   media?.close();
   for (const panel of insightPanels) panel.replaceChildren();
   insightPanels=[];
@@ -108,12 +111,14 @@ async function verify() {
     else {
       showShopName(me.shop_name);
       document.body.hidden = false;
+      await work?.count();
     }
   } catch { if (!locked) lock(true); }
 }
 document.addEventListener("visibilitychange",()=>{
   if (document.hidden && !locked) {
     document.body.hidden = true;
+    work?.hideSecret();
     if ($("#handoff").open) $("#handoff").close();
   }
   else if (!locked) verify();
@@ -332,6 +337,7 @@ async function deleteRecord(target, {challenge,version}) {
   selected = null;
   detail.replaceChildren(el("p","非表示にしました。消去処理中です。"));
   await list(page);
+  await work?.count();
   try {
     await api("/deletions/"+job.id+"/finish","POST",{});
     detail.replaceChildren(el("p","消去を確認しました。"));
@@ -399,6 +405,7 @@ async function show(id, n = 1) {
   const dl = el("dl");
   for (const [key,label] of customerFields.slice(1)) if (!key.startsWith("allergy") && !["ng_note","preference","feature"].includes(key)) dl.append(el("dt",label),el("dd",c[key] || "—"));
   detail.append(dl,row(el("h2","来店履歴"),button("＋ 来店登録",()=>edit({},id),"primary")));
+  if (work && featureFlags.summary) detail.append(work.pasteButton(id));
   const refresh=async()=>{
     if (selected===id) await show(id,n);
     if (owner) await pending();
@@ -546,6 +553,7 @@ function edit(record, parent) {
     $("#fields").append(wrapper);
   }
   if (parent) {
+    if (!record.id && work && featureFlags.summary) $("#fields").prepend(work.pasteButton(parent,inputs.visited_at));
     if (!record.id) run(async()=>{
       const history=await api("/customers/"+parent+"/visits");
       if (history.items?.length && inputs.memo.isConnected) {
@@ -633,6 +641,13 @@ run(async () => {
   const masters=await Promise.all([api("/counseling-items"),api("/visit-staff")]);
   counselingItems=masters[0].items ?? []; visitStaff=masters[1].items ?? [];
   const flags=await api("/feature-flags"); featureFlags=flags.flags ?? {};
+  if (Object.hasOwn(featureFlags,"drafts")) {
+    const {workScreens}=await import("./work.js");
+    if (locked) return;
+    work=workScreens({el,row,button,api,owner,actor,format,featureFlags,insightEntry,visitFields,lines,
+      settings:$("#staff-admin"),refresh:async()=>{await list(page);if(selected) await show(selected);}});
+    await work.count();
+  }
   insightScreens();
   if (owner) {await counselingSettings(); await channelSettings(); await optionSettings();}
   if (owner) { staffAdmin(); await pending(); }
@@ -728,7 +743,8 @@ function insightScreens() {
 async function optionSettings() {
   const box=el("section");$("#staff-admin").append(box);
   box.append(el("h2","オプション設定"),el("small","表示とAPIを切り替えます。保存したデータは保持されます。変更後に画面を再読み込みします。"));
-  for (const [key,label] of [["lists","リスト"],["reports","集計"],["csv","CSV書き出し・取り込み"],["photo_compare","写真比較"]]) {
+  box.append(el("small","下書きオフ時はエージェントと下書き保存が停止し、要約は即反映のみ使えます。タスクオフ時はタスク下書きも停止します。"));
+  for (const [key,label] of [["lists","リスト"],["reports","集計"],["csv","CSV書き出し・取り込み"],["photo_compare","写真比較"],["drafts","下書き・承認"],["summary","要約貼り付け"],["agent","エージェント投入"],["tasks","タスク"]]) {
     const input=el("input");input.type="checkbox";input.checked=!!featureFlags[key];
     const wrapper=el("label",label);wrapper.append(input);
     input.onchange=run(async()=>{await api("/feature-flags","PUT",{key,enabled:input.checked});location.reload();});box.append(wrapper);
