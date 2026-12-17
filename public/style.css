@@ -357,3 +357,16 @@ header strong svg { flex: none }
   header strong:has(#shop-name:not(:empty)) { flex-basis: 100%; padding-block: 8px }
   header:has(#shop-name:not(:empty)) .account { order: 0; flex: 1; justify-content: start }
 }
+
+.insights { margin: 24px auto; padding: 24px; max-width: 1200px; overflow-x: auto; }
+.insights table { border-collapse: collapse; width: 100%; margin-block: 16px; }
+.insights th, .insights td { text-align: left; padding: 10px; border-bottom: 1px solid #ddd; white-space: pre-wrap; }
+.photo-comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.photo-comparison .preview { width: 100%; }
+section > .visit-summary { margin: 12px 0; }
+article .visit-notes { grid-column: 1 / -1; padding: 8px 0; }
+article .visit-notes p { margin: 6px 0; white-space: pre-wrap; }
+#staff-admin section { padding: 16px; margin-block: 16px; background: var(--sidebar); border-radius: 8px; }
+#staff-admin input[type=checkbox] { width: 20px; height: 20px; min-height: 0; display: inline-block; }
+#staff-admin section .row > input[type=text], #staff-admin section .row > input:not([type]) { flex: 1; }
+#staff-admin section .row > input[type=number] { width: 90px; }

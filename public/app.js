@@ -30,6 +30,9 @@ function button(label, fn, cls) {
   return b;
 }
 let media;
+let compareSelection;
+let insightPanels = [];
+let counselingItems = [], visitStaff = [], featureFlags = {};
 let locked = false, actor, access;
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("karte-lock") : null;
 function lock(notify = false) {
@@ -41,6 +44,9 @@ function lock(notify = false) {
   selected = actor = null;
   query = "";
   media?.close();
+  for (const panel of insightPanels) panel.replaceChildren();
+  insightPanels=[];
+  compareSelection=null;
   dialog.close();
   $("#credentials").close();
   $("#handoff").close();
@@ -88,7 +94,7 @@ async function api(path, method = "GET", data) {
     if (!locked) lock(true);
     throw Error();
   }
-  if (!locked && [401,403].includes(response.status)) lock(true);
+  if (!locked && [401,403].includes(response.status) && result.code!=="feature_disabled") lock(true);
   if (locked) throw Error();
   if (!response.ok) throw Error(result.error);
   return result;
@@ -220,7 +226,8 @@ function staffAdmin() {
     input.value = $("#shop-name").textContent;
     status.textContent = "";
     notice.textContent = "";
-    $("main").hidden = $("#pending").hidden = entry.hidden = true;
+    for (const screen of insightPanels) screen.hidden=true;
+    $("main").hidden = $("#pending").hidden = true;
     panel.hidden = false;
     void showVersion();
     window.scrollTo(0,0);
@@ -352,6 +359,7 @@ async function list(n = 1) {
     b.setAttribute("aria-current", String(c.id === selected));
     b.append(el("span", c.name), el("small", "No. " + c.id, "number"));
     if (c.kana) b.append(el("small", c.kana, "kana"));
+    b.append(el("small","最終来店 "+(c.last_visit ? format(c.last_visit) : "—")+" / "+(c.visit_count ?? 0)+"回"));
     if (c.phone) b.append(el("small", c.phone, "phone"));
     nav.append(b);
   }
@@ -364,6 +372,7 @@ async function show(id, n = 1) {
   const [c, history, usage] = await Promise.all([api(path),api(path+"/visits?page="+n),media && api("/images")]);
   if (generation !== current) return;
   if (n > 1 && !history.items.length) return show(id,n-1);
+  if (selected!==id) compareSelection=media && featureFlags.photo_compare ? media.comparison() : null;
   selected = id;
   for (const b of document.querySelectorAll("[data-id]"))
     b.setAttribute("aria-current", String(Number(b.dataset.id) === id));
@@ -379,12 +388,16 @@ async function show(id, n = 1) {
     return buttons;
   }
   detail.replaceChildren(el("small","カルテ No. "+id), row(el("h2",c.name),...actions(c,false)));
+  detail.append(el("small","最終来店　"+(c.last_visit ? format(c.last_visit) : "—")+"　来店 "+(c.visit_count ?? 0)+"回","visit-summary"));
+  for (const [key,label] of [["ng_note","NG・注意事項"],["preference","好み"],["feature","顧客の特徴"]])
+    if (c[key]) detail.append(el("div",label+"　"+c[key],"allergy warning"));
+  if (c.proposal) detail.append(el("div","次回提案　"+c.proposal.next_proposal+"（"+format(c.proposal.visited_at)+"）","allergy"));
   const has = c.allergy === "has";
   const status = el("div","アレルギー　"+(allergies[c.allergy] || "未確認"),has ? "allergy warning":"allergy");
   if (c.allergy_note) status.append(el("p",c.allergy_note));
   detail.append(status);
   const dl = el("dl");
-  for (const [key,label] of customerFields.slice(1)) if (!key.startsWith("allergy")) dl.append(el("dt",label),el("dd",c[key] || "—"));
+  for (const [key,label] of customerFields.slice(1)) if (!key.startsWith("allergy") && !["ng_note","preference","feature"].includes(key)) dl.append(el("dt",label),el("dd",c[key] || "—"));
   detail.append(dl,row(el("h2","来店履歴"),button("＋ 来店登録",()=>edit({},id),"primary")));
   const refresh=async()=>{
     if (selected===id) await show(id,n);
@@ -405,7 +418,12 @@ async function show(id, n = 1) {
         lines.push(label+"　"+items.join(" / ")+(amount == null ? "" : "　"+amount.toLocaleString("ja-JP")+"円"));
     }
     entry.append(el("small",format(v.visited_at)),row(el("h3",lines.join("\n") || "—"),...actions(v,true)),el("p",v.memo));
-    if (media) entry.append(media.gallery(v,usage,refresh,lines));
+    const notes=el("div","","visit-notes");
+    notes.append(el("small","担当　"+(visitStaff.find(i=>i.id===v.staff_id)?.display_name || "未設定")+"　"+(v.nomination || "未設定")+"　"+(v.channel || "")));
+    for (const [key,value] of Object.entries(v.counseling_values ?? {})) if (value)
+      notes.append(el("p",(counselingItems.find(i=>i.key===key)?.label || key)+"　"+value));
+    entry.append(notes);
+    if (media) entry.append(media.gallery(v,usage,refresh,lines,featureFlags.photo_compare ? compareSelection : null));
     detail.append(entry);
   }
   if (n > 1 || history.more) detail.append(pager(n,history.more,p=>show(id,p)));
@@ -416,11 +434,12 @@ const memo = ["memo","メモ",5000,"textarea"];
 const allergies = {unknown:"未確認",none:"なし",has:"あり"};
 const customerFields = [["name","氏名",100],["kana","フリガナ",100],
   ["allergy","アレルギー",0,"select"],["allergy_note","アレルギー内容（ありの場合は必須）",2000,"textarea"],
+  ["ng_note","NG・注意事項",2000,"textarea"],["preference","好み",2000,"textarea"],["feature","顧客の特徴",2000,"textarea"],
   ["gender","性別",40],["birth_date","生年月日",0,"date"],["phone","電話",40,"tel"],
   ["email","メール",254,"email"],["postal_code","郵便番号",20],["address","住所",300],["legacy_code","旧コード",100],memo];
 const visitFields = [["visited_at","来店日時（端末の現地時刻）",0,"datetime-local"],
   ["courses","コース",0,"textarea"],["course_price","コース料金（円）",0,"number"],
-  ["retail_items","物販",0,"textarea"],["retail_price","物販料金（円）",0,"number"],memo];
+  ["retail_items","物販",0,"textarea"],["retail_price","物販料金（円）",0,"number"],["staff_id","担当スタッフ",0,"staff"],["nomination","指名区分",0,"nomination"],["channel","来店経路",120],memo];
 const lines = value => value.split("\n").map(x=>x.trim()).filter(Boolean);
 
 function optionsFor(input, kind, title, items) {
@@ -482,16 +501,17 @@ function edit(record, parent) {
   $("dialog h2").textContent = (parent ? "来店記録" : "顧客情報") + (record.id ? "の編集" : "の登録");
   $("dialog p").textContent = "";
   $("#fields").replaceChildren();
-  let originalMinute;
+  let originalMinute, copiedVisit;
   const inputs = {};
   const groups = [];
-  for (const [key,label,max,type] of parent ? visitFields : customerFields) {
+  for (const [key,label,max,type] of parent ? [...visitFields,...counselingItems.filter(i=>i.active).map(i=>["cv_"+i.key,i.label,2000,"textarea"])] : customerFields) {
     const required = ["name","visited_at"].includes(key);
     const wrapper = el("label", label+(required ? " *" : ""));
-    const input = inputs[key] = el(["textarea","select"].includes(type) ? type : "input");
+    const input = inputs[key] = el(["textarea","select","staff","nomination"].includes(type) ? (["staff","nomination"].includes(type) ? "select" : type) : "input");
     if (type === "textarea") input.rows = key === "memo" ? 4 : 2;
-    else if (type === "select") {
-      for (const [value,text] of Object.entries(allergies)) {
+    else if (["select","staff","nomination"].includes(type)) {
+      const choices = type==="staff" ? Object.fromEntries([["","未設定"],...visitStaff.map(i=>[i.id,i.display_name])]) : type==="nomination" ? {"":"未設定","指名":"指名","フリー":"フリー"} : allergies;
+      for (const [value,text] of Object.entries(choices)) {
         const option = el("option",text);
         option.value = value;
         input.append(option);
@@ -500,7 +520,7 @@ function edit(record, parent) {
     input.name = key;
     input.required = required;
     if (max) input.maxLength = max;
-    input.value = record[key] ?? (key === "allergy" ? "unknown" : "");
+    input.value = key.startsWith("cv_") ? record.counseling_values?.[key.slice(3)] ?? "" : record[key] ?? (key === "allergy" ? "unknown" : key === "staff_id" && !record.id ? actor : "");
     if (type === "number") { input.min = 0; input.step = 1; input.inputMode = "numeric"; }
     if (key === "courses" || key === "retail_items") {
       const course = key === "courses";
@@ -516,9 +536,31 @@ function edit(record, parent) {
     $("#fields").append(wrapper);
   }
   if (parent) {
+    if (!record.id) run(async()=>{
+      const history=await api("/customers/"+parent+"/visits");
+      if (history.items?.length && inputs.memo.isConnected) {
+        const copy=button("前回をコピー",()=>{
+          const previous=copiedVisit=history.items[0];
+          for (const key of ["courses","retail_items","course_price","retail_price","memo"])
+            { inputs[key].value=Array.isArray(previous[key]) ? previous[key].join("\n") : previous[key] ?? ""; inputs[key].oninput?.(); }
+        });
+        copy.type="button";
+        $("#fields").prepend(copy);
+      }
+    })();
     if (media) $("#fields").append(el("small","写真・手書きは保存後に来店履歴で追加できます。"));
     run(async()=>{
       const {items} = await api("/visit-options");
+      const channels=await api("/channel-options");
+      if (inputs.channel.isConnected) {
+        const choices=row();
+        for (const item of channels.items ?? []) {
+          const chip=button(item.label,()=>{inputs.channel.value=item.label;}); chip.type="button"; choices.append(chip);
+          const remove=button("× "+item.label,async()=>{await api("/channel-options/"+item.id,"DELETE"); remove.remove(); chip.remove();}); remove.type="button"; choices.append(remove);
+        }
+        const add=button("候補に追加",async()=>{await api("/channel-options","POST",{label:inputs.channel.value});}); add.type="button"; choices.append(add);
+        inputs.channel.after(choices);
+      }
       for (const {input,kind,label,wrapper} of groups) {
         if (wrapper.isConnected) wrapper.after(optionsFor(input,kind,label,items.filter(item=>item.kind===kind)));
       }
@@ -530,11 +572,16 @@ function edit(record, parent) {
   editor.onsubmit = run(async () => {
     const data = Object.fromEntries(new FormData(editor));
     if (parent) {
+      data.staff_id=data.staff_id ? Number(data.staff_id) : null;
+      data.counseling_values={};
+      for (const key of Object.keys(data)) if (key.startsWith("cv_")) { data.counseling_values[key.slice(3)]=data[key]; delete data[key]; }
       for (const key of ["courses","retail_items"]) {
         // 旧コースに改行が含まれていても、未編集なら元の1件を保持する。
-        const original = record[key] ?? (key === "courses" && record.course ? [record.course] : []);
-        if (record.id && data[key] === original.join("\n").replace(/\r\n?/g,"\n")) delete data[key];
-        else data[key] = lines(data[key]);
+        const source = record.id ? record : copiedVisit ?? record;
+        const original = source[key] ?? (key === "courses" && source.course ? [source.course] : []);
+        if ((record.id || copiedVisit) && data[key] === original.join("\n").replace(/\r\n?/g,"\n")) {
+          if (record.id) delete data[key]; else data[key]=original;
+        } else data[key] = lines(data[key]);
       }
       for (const key of ["course_price","retail_price"]) data[key] = data[key] === "" ? null : Number(data[key]);
     }
@@ -579,5 +626,107 @@ run(async () => {
   }
   $("#user").textContent = me.display_name + (owner ? "（オーナー）" : "");
   await list();
+  const masters=await Promise.all([api("/counseling-items"),api("/visit-staff")]);
+  counselingItems=masters[0].items ?? []; visitStaff=masters[1].items ?? [];
+  const flags=await api("/feature-flags"); featureFlags=flags.flags ?? {};
+  insightScreens();
+  if (owner) {await counselingSettings(); await optionSettings();}
   if (owner) { staffAdmin(); await pending(); }
 })();
+
+async function counselingSettings() {
+  const box=el("section");
+  $("#staff-admin").append(box);
+  async function render() {
+    const result=await api("/counseling-items");
+    counselingItems=result.items ?? [];
+    box.replaceChildren(el("h2","カウンセリング項目（有効は10件まで）"));
+    for (const item of counselingItems) {
+      const label=el("input"), order=el("input"), active=el("input");
+      label.value=item.label; label.maxLength=120; label.setAttribute("aria-label","表示名");
+      order.type="number"; order.value=item.sort_order; order.setAttribute("aria-label","並び順");
+      active.type="checkbox"; active.checked=!!item.active; active.setAttribute("aria-label","有効");
+      box.append(row(el("small",item.key),label,order,active,button("保存",async()=>{
+        await api("/counseling-items/"+item.id,"PUT",{label:label.value,sort_order:Number(order.value),active:active.checked ? 1:0}); await render();
+      })));
+    }
+    const label=el("input"); label.placeholder="新しい項目名"; label.maxLength=120;
+    box.append(row(label,button("項目を追加",async()=>{await api("/counseling-items","POST",{label:label.value}); await render();})));
+  }
+  await render();
+}
+
+function table(headers,rows) {
+  const t=el("table"), head=el("tr");
+  for (const title of headers) head.append(el("th",title)); t.append(head);
+  for (const values of rows) {const tr=el("tr");for(const value of values) tr.append(el("td",String(value ?? '—')));t.append(tr);}
+  return t;
+}
+function insightEntry(label,build) {
+  const panel=el("section","","insights"); panel.hidden=true; document.body.append(panel); insightPanels.push(panel);
+  const entry=button(label,async()=>{
+    for (const screen of insightPanels) screen.hidden=true;
+    $("#staff-admin").hidden=true;
+    $("main").hidden=true; panel.hidden=false;
+    panel.replaceChildren(row(el("h1",label),button("顧客一覧に戻る",()=>{panel.hidden=true;panel.replaceChildren();$("main").hidden=false;})));
+    await build(panel);
+  });
+  $(".account").append(entry);
+  return entry;
+}
+function insightScreens() {
+  if (featureFlags.lists) insightEntry("リスト",async panel=>{
+    const days=el("input"); days.type="number";days.min=1;days.max=36500;days.value=90;days.setAttribute("aria-label","休眠日数");
+    const content=el("div");
+    async function render() {
+      const data=await api("/lists?days="+days.value);content.replaceChildren();
+      for (const [key,title] of [["dormant","休眠"],["birthday","今月の誕生月"],["overdue","平均来店間隔の1.5倍超過"]]) {
+        content.append(el("h2",title));
+        for (const c of data[key]) content.append(button(c.name+" / No. "+c.id+" / 最終来店 "+(c.last_visit ? format(c.last_visit):"—")+" / "+c.visit_count+"回",async()=>{panel.hidden=true;$("main").hidden=false;await show(c.id);}));
+        if (!data[key].length) content.append(el("p","該当なし"));
+      }
+    }
+    panel.append(row(el("span","休眠日数"),days,button("更新",render)),content);await render();
+  });
+  if (owner && featureFlags.reports) insightEntry("集計",async panel=>{
+    const month=el("input");month.type="month";month.value=new Date().toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"}).slice(0,7);month.setAttribute("aria-label","集計年月");
+    const content=el("div");
+    const labels=["金額入力済件数","コース料金","物販料金","合計","金額未入力件数","コース未入力","物販未入力"];
+    const values=t=>[t.visits,t.course,t.retail,t.total,t.missing_amount,t.missing_course,t.missing_retail];
+    async function render() {
+      const r=await api("/reports?month="+month.value);content.replaceChildren(el("h2",r.month+" 月次集計"),table(labels,[values(r.monthly)]),el("h2","日別"),table(["日付",...labels],Object.entries(r.daily).map(([k,v])=>[k,...values(v)])),el("h2","担当別"),table(["担当",...labels],Object.values(r.staff).map(v=>[v.name,...values(v)])),el("h2","コース別件数"),table(["コース","件数"],Object.entries(r.courses)));
+    }
+    panel.append(row(month,button("表示",render),button("当月",async()=>{month.value=new Date().toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"}).slice(0,7);await render();}),button("先月",async()=>{const d=new Date();const parts=d.toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"}).split("-");month.value=new Date(Date.UTC(+parts[0],+parts[1]-2,1)).toISOString().slice(0,7);await render();})),content);await render();
+  });
+  if (owner && featureFlags.csv) insightEntry("CSV",async panel=>{
+    async function download(kind) {
+      const response=await fetch("/api/v1/csv/"+kind,{cache:"no-store",redirect:"error"});
+      if (!response.ok) {const error=await response.json();if ([401,403].includes(response.status) && error.code!=="feature_disabled") lock(true);throw Error(error.error || "CSVを書き出せません。");}
+      const blob=await response.blob();if(locked) return;
+      const url=URL.createObjectURL(blob), link=el("a");link.href=url;link.download=kind+".csv";link.click();URL.revokeObjectURL(url);
+    }
+    panel.append(row(button("顧客CSVを書き出す",()=>download("customers")),button("来店CSVを書き出す",()=>download("visits"))));
+    const file=el("input");file.type="file";file.accept=".csv,text/csv";file.setAttribute("aria-label","顧客CSV取り込み");
+    const preview=el("div");let csv="",plan;
+    file.onchange=run(async()=>{
+      if (!file.files?.length) return;
+      if (file.files[0].size>9_000_000) throw Error("CSVファイルが大きすぎます。");
+      csv=await file.files[0].text(); plan=await api("/csv/customers/preview","POST",{csv});
+      const mode=el("select");for(const [value,title] of [["all","失敗行があれば全体を止める"],["partial","成功する行だけ取り込む"]]) {const o=el("option",title);o.value=value;mode.append(o);}
+      preview.replaceChildren(el("p","全 "+plan.total+"件 / 新規 "+plan.create+"件 / 更新 "+plan.update+"件"),table(["行番号","処理","警告","エラー"],plan.rows.map(r=>[r.row,r.action,r.warnings.join(" / "),r.error])),mode,button("確認して取り込む",async()=>{
+        const result=await api("/csv/customers/import","POST",{csv,hash:plan.hash,mode:mode.value});
+        preview.replaceChildren(el("p",result.imported+"件取り込みました。"),table(["行番号","理由"],result.errors.map(r=>[r.row,r.error])));csv="";file.value="";await list();
+      }));
+    });panel.append(el("h2","顧客CSVを取り込む"),file,preview);
+  });
+}
+
+async function optionSettings() {
+  const box=el("section");$("#staff-admin").append(box);
+  box.append(el("h2","オプション設定"),el("small","表示とAPIを切り替えます。保存したデータは保持されます。変更後に画面を再読み込みします。"));
+  for (const [key,label] of [["lists","リスト"],["reports","集計"],["csv","CSV書き出し・取り込み"],["photo_compare","写真比較"]]) {
+    const input=el("input");input.type="checkbox";input.checked=!!featureFlags[key];
+    const wrapper=el("label",label);wrapper.append(input);
+    input.onchange=run(async()=>{await api("/feature-flags","PUT",{key,enabled:input.checked});location.reload();});box.append(wrapper);
+  }
+}

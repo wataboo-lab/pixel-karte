@@ -12,6 +12,7 @@ function names(value: unknown) {
 }
 export function readVisit(row: Body) {
   return { ...row, courses: row.courses == null ? (row.course ? [row.course] : []) : JSON.parse(String(row.courses)),
+    counseling_values: typeof row.counseling_values === "object" ? row.counseling_values : JSON.parse(String(row.counseling_values ?? "{}")),
     retail_items: JSON.parse(String(row.retail_items)) };
 }
 export function visit(data: Body, previous?: Body) {
@@ -28,7 +29,10 @@ export function visit(data: Body, previous?: Body) {
     retail_items: JSON.stringify(data.retail_items === undefined ? old?.retail_items ?? [] : names(data.retail_items)),
     course_price: price(data.course_price === undefined ? previous?.course_price : data.course_price),
     retail_price: price(data.retail_price === undefined ? previous?.retail_price : data.retail_price),
-    memo: field(data,"memo",5000) };
+    memo: field(data,"memo",5000),
+    counseling_values: JSON.stringify(data.counseling_values ?? old?.counseling_values ?? {}),
+    staff_id: data.staff_id === undefined ? previous?.staff_id ?? null : data.staff_id,
+    nomination: field({...previous,...data},"nomination",10), channel: field({...previous,...data},"channel",120) };
 }
 
 export async function draftVisit(req: Request, parent: number, audit: (action:string,result:string)=>Promise<unknown>) {

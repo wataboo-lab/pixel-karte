@@ -1,3 +1,8 @@
+import { featureGuard, features } from "./routes/features.ts";
+import { compare } from "./routes/compare.ts";
+import { csvApi } from "./routes/csv.ts";
+import { lists, reports } from "./routes/insights.ts";
+import { phaseSettings, roster } from "./routes/phase0b.ts";
 import { agentEntry, manageTokens } from "./routes/agent.ts";
 import { audit, staffActor } from "./audit.ts";
 import { imageApi } from "./images.ts";
@@ -19,6 +24,14 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
   if (method === "GET" && path === "/me")
     return json({...user,shop_name:await shopName(db),images:!!bucket,access:!("tokenHash" in auth) || req.headers.has("Cf-Access-Jwt-Assertion")});
   const ctx = {req,db,user,auth,bucket,url,path,method,sql};
+  if (path==="/feature-flags") return features(ctx);
+  await featureGuard(ctx);
+  if (path==="/photo-compare") return compare(ctx);
+  if (path.startsWith("/csv/")) return csvApi(ctx);
+  if (path==="/lists") return lists(ctx);
+  if (path==="/reports") return reports(ctx);
+  if (/^\/(counseling-items|channel-options)(\/[1-9]\d*)?$/.test(path)) return phaseSettings(ctx);
+  if (path==="/visit-staff" && method==="GET") return roster(ctx);
   const tokenRoute = /^\/agent-tokens(?:\/([1-9]\d*))?$/.exec(path);
   if (tokenRoute) return manageTokens(ctx,tokenRoute[1]);
   if (path==="/version" || path==="/diagnostics") return statusApi(ctx);
@@ -121,6 +134,8 @@ async function handle(req: Request, env: Env) {
 }
 
 function auditArea(path:string) {
+  for (const [prefix,area] of [["counseling-items","counseling_items"],["channel-options","channel_options"],["feature-flags","feature_flags"],["lists","lists"],["reports","reports"],["csv","csv"],["photo-compare","images"]])
+    if (path===`/api/v1/${prefix}` || path.startsWith(`/api/v1/${prefix}/`)) return area;
   if (path.startsWith("/api/v1/agent-tokens")) return "agent_tokens";
   if (path.startsWith("/api/v1/agent/")) return "agent";
   if (path==="/api/v1/version") return "version";

@@ -8,7 +8,7 @@ import worker from "../src/index.ts";
 // D1の使用部分だけをメモリ上のSQLiteに接続する。外部通信・永続化なし。
 function fixture(latest=true,IMAGES) {
   const db = new DatabaseSync(":memory:");
-  for (const path of ["migrations/0001_initial.sql","migrations/0002_stage1.sql", ...(latest ? ["migrations/0003_fields.sql","migrations/0004_images.sql"] : []),"migrations/0005_password.sql","migrations/0006_shop_name.sql","tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
+  for (const path of ["migrations/0001_initial.sql","migrations/0002_stage1.sql", ...(latest ? ["migrations/0003_fields.sql","migrations/0004_images.sql"] : []),"migrations/0005_password.sql","migrations/0006_shop_name.sql","migrations/0009_phase0b.sql","tests/staff.sql"]) db.exec(readFileSync(path,"utf8"));
   const DB = {
     prepare(sql) {
       const statement = db.prepare(sql);
