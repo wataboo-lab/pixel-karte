@@ -201,6 +201,20 @@ function staffAdmin() {
   const roleInput = $("#invite select"), emailInput = $("#invite input[name=email]");
   roleInput.onchange = () => { emailInput.required = roleInput.value==="owner"; };
   form.onreset = () => { emailInput.required = false; };
+  // Optional status must not trigger the session lock on a network error.
+  async function showVersion() {
+    const label = $("#version-status");
+    label.textContent = "接続確認中…";
+    try {
+      const response = await fetch("/api/v1/version",{method:"GET",redirect:"error",cache:"no-store"});
+      if (!response.ok) throw Error();
+      const {app_version,schema_version} = await response.json();
+      if (typeof app_version!=="string" || !Number.isInteger(schema_version)) throw Error();
+      label.textContent = "接続中　アプリ "+app_version+"　スキーマ "+schema_version;
+    } catch {
+      label.textContent = "接続状態・版を確認できませんでした。";
+    }
+  }
   const entry = button("設定",async()=>{
     await refresh();
     input.value = $("#shop-name").textContent;
@@ -208,6 +222,7 @@ function staffAdmin() {
     notice.textContent = "";
     $("main").hidden = $("#pending").hidden = entry.hidden = true;
     panel.hidden = false;
+    void showVersion();
     window.scrollTo(0,0);
   });
   $(".account").append(entry);

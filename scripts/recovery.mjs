@@ -1,3 +1,4 @@
+import { recoveryTables } from "./recovery-tables.mjs";
 import { deletedStaff, eraseStaff, eraseCredentials } from "../src/staff.ts";
 // Node 24. Only trusted, store-controlled D1 SQL dumps. No network or cloud credentials.
 import { DatabaseSync } from "node:sqlite";
@@ -25,49 +26,54 @@ function open(key,kind,data) {
   cipher.setAuthTag(data.subarray(-16));
   return Buffer.concat([cipher.update(data.subarray(12,-16)),cipher.final()]);
 }
-function hasOptions(db) {
-  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_options'").get();
+function has(db,name) {
+  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
 }
-function hasImages(db) {
-  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='images'").get();
-}
+const tables=Object.entries(recoveryTables);
 function ledger(db) {
   const stores=db.prepare("SELECT id FROM store_identity").all();
   check(stores.length===1);
   const deleted=db.prepare(`SELECT customer_id,coalesce(visit_id,0) visit_id FROM deletion_jobs
     UNION SELECT customer_id,visit_id FROM restored_deletions`).all();
-  const seq=db.prepare("SELECT name,seq FROM sqlite_sequence WHERE name IN ('customers','visits','staff','deletion_jobs','visit_options','images')").all();
-  const options=hasOptions(db) ? db.prepare("SELECT id FROM visit_options").all().map(row=>row.id) : undefined;
-  const images=hasImages(db) ? db.prepare("SELECT object_key FROM visible_images").all().map(row=>row.object_key) : undefined;
+  const seq=db.prepare("SELECT name,seq FROM sqlite_sequence").all()
+    .filter(row=>recoveryTables[row.name]?.sequence);
+  const options=has(db,"visit_options") ? db.prepare("SELECT id FROM visit_options").all().map(row=>row.id) : undefined;
+  const images=has(db,"images") ? db.prepare("SELECT object_key FROM visible_images").all().map(row=>row.object_key) : undefined;
   const removedStaff=db.prepare(`SELECT id FROM staff WHERE ${deletedStaff}`).all().map(row=>row.id);
   return {store:stores[0].id,deleted,seq,options,images,removedStaff};
 }
 function verify(db) {
   check(db.prepare("PRAGMA integrity_check").get().integrity_check==="ok");
   check(!db.prepare("PRAGMA foreign_key_check").get());
-  const tables=["customers","visits","staff","audit_events"];
-  if (hasOptions(db)) {
+  for (const [name,policy] of tables) if (!policy.since) check(has(db,name));
+  if (has(db,"settings")) {
+    const rows=db.prepare("SELECT id,shop_name FROM settings").all();
+    check(rows.length===1 && rows[0].id===1 && typeof rows[0].shop_name==="string");
+  }
+  if (has(db,"visit_options")) {
     db.prepare("SELECT gender,birth_date,postal_code,legacy_code,allergy,allergy_note FROM customers LIMIT 0").all();
     db.prepare("SELECT courses,course_price,retail_items,retail_price FROM visits LIMIT 0").all();
-    tables.push("visit_options");
   }
-  if (hasImages(db)) {
+  if (has(db,"images")) {
     db.prepare("SELECT object_key,kind,visit_id,photo_id,bytes,width,height,state FROM images LIMIT 0").all();
     check(!db.prepare(`SELECT 1 FROM visible_images a WHERE a.kind='annotation' AND NOT EXISTS
       (SELECT 1 FROM visible_images p WHERE p.id=a.photo_id AND p.kind='photo' AND p.visit_id=a.visit_id
         AND p.width=a.width AND p.height=a.height)`).get());
-    tables.push("images");
   }
-  return tables.map(t=>db.prepare("SELECT count(*) n FROM "+t).get().n);
+  return tables.filter(([name,p])=>p.count && has(db,name)).map(([t])=>db.prepare("SELECT count(*) n FROM "+t).get().n);
 }
 function replay(db,current) {
   const old=ledger(db);
   check(current.store===old.store);
   const keys=new Set(current.deleted.map(x=>x.customer_id+"/"+x.visit_id));
   check(old.deleted.every(x=>keys.has(x.customer_id+"/"+x.visit_id)));
-  db.exec("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; BEGIN; DELETE FROM deletion_checks; UPDATE staff SET active=0;");
-  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get())
-    db.exec("DELETE FROM sessions; DELETE FROM login_attempts;");
+  db.exec("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; BEGIN; UPDATE staff SET active=0;");
+  for (const [name,{mode}] of tables) {
+    if (mode==="restore" || !has(db,name)) continue;
+    if (mode==="discard") db.exec("DELETE FROM "+name);
+    else if (mode==="revoke") db.exec(`UPDATE ${name} SET revoked_at=CURRENT_TIMESTAMP WHERE revoked_at IS NULL`);
+    else check(false);
+  }
   const removedStaff=new Set(current.removedStaff ?? []);
   check(old.removedStaff.every(id=>removedStaff.has(id)));
   const passwords=db.prepare("SELECT 1 FROM pragma_table_info('staff') WHERE name='password_hash'").get();

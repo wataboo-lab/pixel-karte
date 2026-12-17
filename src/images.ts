@@ -1,3 +1,4 @@
+import { audit, staffActor } from "./audit.ts";
 import { inputImage } from "./image-format.ts";
 
 type SQL = (s:string,...args:unknown[])=>D1PreparedStatement;
@@ -34,8 +35,7 @@ export async function imageApi(req:Request,db:D1Database,sql:SQL,bucket:R2Bucket
   const params=new URL(req.url).searchParams;
   const match=/^\/images\/([1-9]\d*)$/.exec(path);
   const id=match?Number(match[1]):null;
-  const log=(action:string,target:number|null)=>sql(
-    "INSERT INTO audit_events(actor_id,action,target_type,target_id,result) VALUES(?,?,'images',?,'ok')",user.id,action,target);
+  const log=(action:string,target:number|null)=>audit(db,staffActor(user.id),action,"images",{id:target});
   if (id!==null && !Number.isSafeInteger(id)) fail(400,"番号が不正です。");
   if (path==="/images/cleanup") {
     if (user.role!=="owner") fail(403,"オーナー専用です。");
@@ -66,8 +66,7 @@ export async function imageApi(req:Request,db:D1Database,sql:SQL,bucket:R2Bucket
     const [changed]=await db.batch([
       sql(`UPDATE images SET state='remove' WHERE id IN (SELECT id FROM visible_images
         WHERE id=? AND (kind='template' OR ?='owner')) RETURNING id`,id,user.role),
-      sql(`INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
-        VALUES(?,'delete','images',?,CASE changes() WHEN 0 THEN 'denied' ELSE 'ok' END)`,user.id,id)]);
+      audit(db,staffActor(user.id),"delete","images",{id,onMiss:"denied"})]);
     if (!changed.results.length) fail(403,"削除権限または画像を確認してください。");
     await purge(sql,bucket,cleanup,[id,id]);
     return json({deleted:true});
@@ -107,8 +106,7 @@ export async function imageApi(req:Request,db:D1Database,sql:SQL,bucket:R2Bucket
     if (!await bucket.put(key,bytes)) fail(503,"画像を保存できませんでした。");
     const [result]=await db.batch([
       sql(`UPDATE images SET state='active' WHERE id=? AND state='upload' AND ${valid} RETURNING ${fields}`,row.id,...args),
-      sql(`INSERT INTO audit_events(actor_id,action,target_type,target_id,result)
-        VALUES(?,'save','images',?,CASE changes() WHEN 0 THEN 'conflict' ELSE 'ok' END)`,user.id,row.id)]);
+      audit(db,staffActor(user.id),"save","images",{id:row.id,onMiss:"conflict"})]);
     saved=result.results[0];
     if (!saved) fail(409,"対象が変更されました。再読み込みしてください。");
   } catch (error) {
