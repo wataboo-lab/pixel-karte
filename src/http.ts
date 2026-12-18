@@ -41,6 +41,7 @@ export async function body(req: Request, limit = 40000): Promise<Body> {
   let data;
   try { data = JSON.parse(new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(buffer.subarray(0,size))); } catch { fail(400, "JSONが不正です。"); }
   if (!data || typeof data !== "object" || Array.isArray(data)) fail(400, "入力が不正です。");
+  if (/pk_agent_\d+\.[a-f0-9]{64}/i.test(JSON.stringify(data))) fail(400,"資格情報は保存できません。");
   return data;
 }
 

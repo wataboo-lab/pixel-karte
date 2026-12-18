@@ -238,8 +238,8 @@ async function menuTab(role,flags) {
     if (path.endsWith("/feature-flags")) return Response.json({flags});
     if (path.endsWith("/deletions")) return Response.json([]);
     if (path.includes("/lists?")) return Response.json({birthday:[],overdue:[],dormant:[]});
-    const key=path.match(/\/(drafts|tasks)\?count=1$/)?.[1];
-    if (key) {counts.push(key);return Response.json({pending:pending[key]});}
+    const key=path.match(/\/(reservations|drafts|tasks)\?count=1$/)?.[1];
+    if (key) {counts.push(key);return Response.json({pending:pending[key],today:3});}
     return Response.json({items:[]});
   });
   assert.equal(tabState.get("#error").textContent,"");
@@ -302,7 +302,7 @@ async function settingsTab(confirm,write) {
   const result=await tab([],async(path,options)=>{
     if (options.method!=="GET" && !path.includes("/search")) return write(path,options);
     if (path.endsWith("/me")) return Response.json({id:1,role:"owner",shop_name:"架空店"});
-    if (path.endsWith("/version")) return Response.json({app_version:"0.3.0",schema_version:11});
+    if (path.endsWith("/version")) return Response.json({app_version:"0.4.0",schema_version:12});
     if (path.endsWith("/staff") || path.endsWith("/deletions")) return Response.json([]);
     if (path.endsWith("/feature-flags")) return Response.json({flags:{lists:true,drafts:false}});
     if (path.endsWith("/counseling-items") || path.endsWith("/channel-options"))
@@ -322,7 +322,7 @@ test("設定は6画面を切り替え、未保存の店名は移動をキャン�
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(tabs.map(t=>t["aria-controls"]),["shop-settings","members","counseling","channels","ai-settings","options"]);
   assert.equal(tabs[0]["aria-current"],"true");
-  assert.match(get("#version-status").textContent,/接続中.*アプリ 0.3.0.*スキーマ 11/s);
+  assert.match(get("#version-status").textContent,/接続中.*アプリ 0.4.0.*スキーマ 12/s);
   const input=get("#shop-settings input");
   input.value="架空店🌸";
   input.oninput();
@@ -387,7 +387,7 @@ test("来店経路は削除・追加を保存まで保留し、オプション�
   select("options");
   const options=get("#options").children;
   const switches=options.slice(2,-1).map(label=>label.children[0]);
-  assert.equal(switches.length,8);
+  assert.equal(switches.length,10);
   assert.ok(switches.every(input=>input.role==="switch"));
   switches[0].checked=false;
   await options[0].children[1].onclick();
@@ -402,4 +402,15 @@ test("業務と分析・データは別グループで、空のグループ見�
   assert.equal(staff.get("#features").children.length,0);
   assert.equal(staff.get("#analytics").children.length,0);
   assert.match(readFileSync("public/style.css","utf8"),/#menu h2:has\(\+ :empty\)\s*\{ display: none/);
+});
+
+test("業務の先頭に今日の予約件数、仮予約の赤丸はメニューと予約項目の両方に表示",async()=>{
+  const {get,context,pending}=await menuTab("staff",{reservations:true,drafts:true,tasks:true,lists:true});
+  const entries=get("#features").children;
+  assert.deepEqual(entries.map(b=>b.textContent),["予約　今日 3件","下書き","タスク","リスト"]);
+  for (const value of [1,0]) {
+    pending.reservations=value;
+    await context.verify();
+    for (const node of [entries[0],get("#menu-toggle")]) assert.equal(node.dataset.pending,String(!!value));
+  }
 });

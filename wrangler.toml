@@ -23,3 +23,6 @@ migrations_dir = "migrations"
 # [[r2_buckets]]
 # binding = "IMAGES"
 # bucket_name = "pixel-karte-images"
+
+[triggers]
+crons = ["0 15 * * *"]

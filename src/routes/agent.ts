@@ -1,4 +1,6 @@
-import { cleanup, customerRow, submission, validate } from "./drafts.ts";
+import { external } from "./links.ts";
+import { submitBooking } from "./agent-reservations.ts";
+import { draftFeature, cleanup, customerRow, submission, validate } from "./drafts.ts";
 import { customerId, visible } from "./tasks.ts";
 import { kana } from "./customers.ts";
 import { requireFeature } from "./features.ts";
@@ -72,25 +74,45 @@ export async function agentEntry(req:Request,db:D1Database) {
   const actor={type:"agent" as const,ref:String(id)};
   try {
     const path=new URL(req.url).pathname.slice("/api/v1/agent".length);
-    const status=/^\/drafts\/([1-9]\d*)$/.exec(path);
-    const op=req.method==="POST" && path==="/customers/search"?"customers:search":
+    const status=/^\/(drafts|reservations)\/([1-9]\d*)$/.exec(path);
+    const lookup=path==="/customers/lookup";
+    const op=req.method==="POST" && (lookup || path==="/customers/search")?"customers:search":
       req.method==="POST" && path==="/drafts"?"drafts:create":req.method==="GET" && status?"drafts:status":"";
     if (!op || !String(used.results[0].scope).split(" ").includes(op)) fail(403,"許可されていない操作です。");
     await requireFeature(sql,"agent");
     await requireFeature(sql,"drafts");
     if (status) {
       await cleanup({sql,db});
-      const draft=positive(Number(status[1]));
-      const row=await sql("SELECT status,kind FROM drafts WHERE id=? AND token_id=?",draft,id).first();
+      const draft=positive(Number(status[2]));
+      if (status[1]==="reservations") {
+        await requireFeature(sql,"reservations");
+        const row=await sql("SELECT id,status FROM reservations WHERE id=? AND token_id=?",draft,id).first();
+        if (!row) fail(404,"予約が見つかりません。");
+        await audit(db,actor,"status","reservations",{id:draft}).run();
+        return json(row);
+      }
+      const row=await sql("SELECT status,kind,subtype,reservation_id FROM drafts WHERE id=? AND token_id=?",draft,id).first();
       if (!row) fail(404,"下書きが見つかりません。");
-      if (row.kind==="task") await requireFeature(sql,"tasks");
+      await draftFeature(sql,row.subtype==="receipt"?"reservation":row.subtype ?? row.kind);
       await audit(db,actor,"status","drafts",{id:draft}).run();
-      return json({id:draft,status:row.status});
+      return json({id:draft,status:row.status,reservation_id:row.reservation_id ?? undefined});
     }
     const input=await body(req,65536);
     // Count and reserve inside one statement. Replays and failed inserts consume no quota.
     const usage=`(SELECT count(*) FROM audit_events WHERE actor_type='agent' AND actor_ref=? AND action=?
       AND result='ok' AND occurred_at>=datetime('now','+9 hours','start of day','-9 hours'))`;
+    if (lookup) {
+      await requireFeature(sql,"customer_links");
+      const link=external(input);
+      const [log,rows]=await db.batch([
+        sql(`INSERT INTO audit_events(actor_type,actor_ref,action,target_type,result)
+          SELECT 'agent',?,'search','customer_links','ok' WHERE ${usage}<200 RETURNING id`,actor.ref,actor.ref,"search"),
+        sql(`SELECT c.id customer_id,c.id karte_number FROM customer_links l JOIN visible_customers c ON c.id=l.customer_id
+          WHERE changes()=1 AND l.source_system=? AND l.external_id=?`,link.source_system,link.external_id)
+      ]);
+      if (!log.results.length) fail(429,"本日の顧客検索は200回までです。");
+      return json(rows.results[0] ?? {linked:false});
+    }
     if (op==="customers:search") {
       const q=field(input,"q",100,true).normalize("NFKC");
       const phone=/^[0-9() +\-]+$/.test(q);
@@ -112,16 +134,19 @@ export async function agentEntry(req:Request,db:D1Database) {
       fail(400,"schema_version は1、指定項目のみ送信してください。");
     if (/pk_agent_\d+\.[a-f0-9]{64}/i.test(JSON.stringify(input))) fail(400,"資格情報は保存できません。");
     const c=customerId(input.customer_id);
-    if (input.kind==="task") await requireFeature(sql,"tasks");
-    const {key,hash,replay}=await submission(sql,"agent",id,input,"submit");
+    await draftFeature(sql,input.kind);
+    if (input.kind==="link" && !c) fail(400,"対象顧客を選んでください。");
+    const receipt=await submission(sql,"agent",id,input,"submit");
+    const {key,hash,replay}=receipt;
     const existing=await replay();
     if (existing) return existing;
+    if (input.kind==="reservation") return await submitBooking(db,sql,id,input,receipt,usage);
     await customerRow(sql,c);
     const content=JSON.stringify(await validate(sql,input.kind,input.content));
     const [created]=await db.batch<Body>([
-      sql(`INSERT INTO drafts(customer_id,kind,source,token_id,content,original,idempotency_key,payload_hash)
-        SELECT ?,?,'agent',?,?,?,?,? WHERE ${visible} AND ${usage}<100 ON CONFLICT DO NOTHING RETURNING id`,
-        c,input.kind,id,content,JSON.stringify(input.content),key,hash,c,c,actor.ref,"submit"),
+      sql(`INSERT INTO drafts(customer_id,kind,subtype,source,token_id,content,original,idempotency_key,payload_hash)
+        SELECT ?,?,?,'agent',?,?,?,?,? WHERE ${visible} AND ${usage}<100 ON CONFLICT DO NOTHING RETURNING id`,
+        c,input.kind==="link"?"note":input.kind,input.kind==="link"?"link":null,id,content,JSON.stringify(input.content),key,hash,c,c,actor.ref,"submit"),
       audit(db,actor,"submit","drafts",{insertedId:true,onMiss:"skip"})
     ]);
     if (created.results.length) return json({id:created.results[0].id},{status:201});

@@ -1,11 +1,11 @@
-const kinds={visit:"来店記録",note:"顧客メモに追記",task:"頼まれもの"};
+const kinds={reservation:"予約",link:"紐付け提案",visit:"来店記録",note:"顧客メモに追記",task:"頼まれもの"};
 const sources={manual:"手入力",agent:"エージェント",summary:"要約貼り付け",form:"フォーム",recording:"録音AI"};
 const states={pending:"未確認",approved:"承認済み",rejected:"差し戻し",expired:"期限切れ"};
 const noteFields=[["feature","特徴"],["preference","好み"],["ng_note","NG"],["memo","メモ"]];
 const stamp=s=>s?new Date(s.replace(" ","T")+"Z").toLocaleString("ja-JP"):"—";
 const local=d=>new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
 
-export function workScreens({el,row,button,api,owner,actor,format,featureFlags:flags,insightEntry,toggle,visitFields,lines,settings,trackSettings,refresh}) {
+export function workScreens({el,row,button,api,owner,actor,format,featureFlags:flags,insightEntry,toggle,visitFields,lines,settings,trackSettings,refresh,edit,optionsFor,visitStaff}) {
   let secret;
   const modal=el("dialog","","work"),error=el("p","","work-error"),body=el("div");
   error.setAttribute("role","alert");
@@ -123,13 +123,156 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     }
     return ()=>{const result=reviewable?{review_fields:[]}:{};for(const fn of read) fn(result);return result;};
   }
+  const jst=value=>new Date(+new Date(value)+32400000).toISOString().slice(0,16);
+  const today=()=>jst(Date.now()).slice(0,10);
+  const shift=(day,n)=>new Date(Date.parse(day)+n*86400000).toISOString().slice(0,10);
+  const statuses={pending:"仮予約（未確認）",confirmed:"確定",visited:"来店済み",cancelled:"取消",no_show:"無断キャンセル"};
+  async function bookingInputs(box,r,day) {
+    const start=input(box,"開始（日本時間）",r.starts_at?jst(r.starts_at):day+"T10:00","datetime-local");
+    const end=input(box,"終了（日本時間）",r.ends_at?jst(r.ends_at):day+"T11:00","datetime-local");
+    const minutes=input(box,"所要時間（分で終了を設定）","","number");
+    minutes.min=1;
+    minutes.oninput=start.onchange=()=>{
+      if (start.value && Number(minutes.value)>0 && Number(minutes.value)<525600)
+        end.value=jst(Date.parse(start.value+"+09:00")+Number(minutes.value)*60000);
+    };
+    end.oninput=()=>{minutes.value="";};
+    const courses=input(box,"コース（1行に1件）",(r.courses ?? []).join("\n"));
+    const [options,roster]=await Promise.all([api("/visit-options"),api("/visit-staff")]);
+    box.append(optionsFor(courses,"course","コース",options.items.filter(o=>o.kind==="course")));
+    const staff=input(box,"担当",r.staff_id,"select",[["","未設定"],...roster.items.filter(s=>s.selectable || s.id===r.staff_id).map(s=>[s.id,s.display_name])]);
+    const memo=input(box,"メモ",r.memo);
+    return ()=>{
+      if (!start.value || !end.value) throw Error("開始と終了を入力してください。");
+      const time=(value,old)=>old && value===jst(old)?old:value+"+09:00";
+      return {starts_at:time(start.value,r.starts_at),ends_at:time(end.value,r.ends_at),courses:lines(courses.value),
+        staff_id:Number(staff.value)||null,memo:memo.value};
+    };
+  }
+  async function calendar(panel) {
+    let day=today(),days=1,sequence=0;
+    const box=el("div","","work calendar");
+    panel.append(box);
+    async function form(r={},date=day) {
+      const sheet=el("div"),path="/reservations"+(r.id?"/"+r.id:"");
+      sheet.append(el("h2",r.id?statuses[r.status]:"新しい予約"));
+      const save=async(data)=>{
+        const method=r.id?"PUT":"POST";
+        const payload={version:r.version,...data};
+        const {warnings}=await api(path,method,{...payload,preview:true});
+        if (warnings.length && !confirm(warnings.join("\n")+"\nこのまま保存しますか？")) return;
+        await api(path,method,payload);
+        close();
+        await render();
+        await refresh();
+      };
+      if (r.id && !["pending","confirmed"].includes(r.status)) {
+        if (!r.erased) {
+          const reason=input(sheet,"仮予約へ戻す理由（必須）");
+          sheet.append(action("仮予約へ戻す",()=>save({status:"pending",reason:reason.value})));
+        } else sheet.append(el("p","内容消去済み"));
+        return open(sheet);
+      }
+      const selected=await customer(sheet,r.customer_id,false);
+      let name,phone;
+      if (!r.customer_id) {
+        name=input(sheet,"新規客名（顧客未選択の場合）",r.name,"text");
+        phone=input(sheet,"電話番号",r.phone,"tel");
+      }
+      const read=await bookingInputs(sheet,r,date);
+      const choices=r.status==="confirmed"?["confirmed","visited"]:["pending","confirmed"];
+      if (r.id) choices.push("cancelled","no_show");
+      const state=input(sheet,"状態",r.status || "pending","select",choices.map(k=>[k,statuses[k]]));
+      sheet.append(action("保存",()=>save({...read(),status:state.value,customer_id:selected(),name:name?.value,phone:phone?.value}),"primary"));
+      open(sheet);
+    }
+    async function render() {
+      const ticket=++sequence;
+      const {items}=await api("/reservations?date="+day+"&days="+days);
+      if (ticket!==sequence) return;
+      const controls=row();
+      const go=(next,span=days)=>{day=next;days=span;return render();};
+      const pick=input(controls,"表示開始日",day,"date");
+      pick.onchange=()=>{if(pick.value) go(pick.value).catch(e=>{box.prepend(el("p",e.message));});};
+      controls.append(button("前へ",()=>go(shift(day,-days))),button("今日",()=>go(today())),button("次へ",()=>go(shift(day,days))));
+      for (const n of [1,7]) {
+        const b=button(n===1?"日表示":"週表示",()=>go(day,n));
+        b.setAttribute("aria-pressed",String(days===n));
+        controls.append(b);
+      }
+      box.replaceChildren(controls);
+      for(let i=0;i<days;i++) {
+        const date=shift(day,i);
+        const group=items.filter(r=>jst(r.starts_at).startsWith(date));
+        box.append(row(el("h2",date+"　"+group.length+"件"),action("＋ 予約",()=>form({},date),"primary")));
+        for(const r of group) {
+          const card=el("div","","work-item");
+          const time=jst(r.starts_at).slice(11)+" – "+jst(r.ends_at).slice(jst(r.ends_at).startsWith(date)?11:0).replace("T"," ");
+          card.append(el("h3",time+"　"+(r.customer_name || r.name || "内容消去済み")),
+            el("p",r.erased?statuses[r.status]:statuses[r.status]+" ・ "+(sources[r.source] || "LINE")+" ・ "+(visitStaff.find(s=>s.id===r.staff_id)?.display_name || "担当未設定")),
+            el("p",[r.courses.join(" / "),r.phone,r.memo].filter(Boolean).join("\n")));
+          const actions=row();
+          if (!r.erased) actions.append(action(["pending","confirmed"].includes(r.status)?"編集・状態変更":"仮予約へ戻す",()=>form(r)));
+          if (r.status==="confirmed" && !r.visit_id) actions.append(action(r.customer_id?"来店記録を作る":"顧客登録して来店記録を作る",async()=>{
+            if (!r.customer_id) {
+              const {warnings}=await api("/reservations/"+r.id,"PUT",{version:r.version,preview:true});
+              if (warnings.length && !confirm(warnings.join("\n")+"\n新規顧客として登録しますか？")) return;
+            }
+            edit(r.customer_id?{visited_at:r.starts_at,courses:r.courses,staff_id:r.staff_id}:{name:r.name,phone:r.phone},r.customer_id,r,render);
+          },"primary"));
+          card.append(actions);
+          box.append(card);
+        }
+      }
+      await update("reservations");
+    }
+    await render();
+  }
+  function linkInputs(box,data={}) {
+    const system=input(box,"システム名（line / instagram / その他の英数字名）",data.source_system ?? "line","text");
+    const external=input(box,"外部ID（空白なし、200文字以内）",data.external_id,"text");
+    return ()=>({source_system:system.value,external_id:external.value});
+  }
+  async function customerWork(box,id) {
+    if (flags.customer_links) {
+      const {items}=await api("/customer_links?customer_id="+id);
+      const area=el("details");
+      area.append(el("summary","顧客紐付け "+items.length+"件"));
+      for (const link of items) area.append(row(el("span",link.source_system+" "+link.masked_id+" ・ "+(link.method==="manual"?"手入力":"承認済み")),
+        button("解除",async()=>{
+          if (!confirm("この紐付けを解除しますか？")) return;
+          await api("/customer_links/"+link.id,"DELETE");
+          await refresh();
+        })));
+      area.append(action("＋ 紐付け",()=>{
+        const sheet=el("div");
+        const read=linkInputs(sheet);
+        sheet.append(action("登録",async()=>{
+          await api("/customer_links","POST",{customer_id:id,...read()});
+          close();
+          await refresh();
+        },"primary"));
+        open(sheet);
+      }));
+      box.append(area);
+    }
+    if (flags.reservations) {
+      const {items}=await api("/reservations?customer_id="+id);
+      const history=el("details");
+      const missed=items.filter(r=>r.status==="no_show").length;
+      history.append(el("summary","取消 "+(items.length-missed)+"件 ・ 無断キャンセル "+missed+"件"));
+      for (const r of items) history.append(el("p",jst(r.starts_at).replace("T"," ")+"　"+statuses[r.status]));
+      box.append(history);
+    }
+  }
   const entries = {};
   function mark(key,pending) {
     const entry=entries[key];
     entry.dataset.pending=String(!!pending);
-    const state=key==="drafts" ? "未確認あり" : "未完了あり";
+    const state=key!=="tasks" ? "未確認あり" : "未完了あり";
     entry.setAttribute("aria-label",entry.textContent+(pending ? "、"+state : ""));
     const labels=["メニュー"];
+    if (entries.reservations?.dataset.pending==="true") labels.push("未確認の仮予約あり");
     if (entries.drafts?.dataset.pending==="true") labels.push("未確認の下書きあり");
     if (entries.tasks?.dataset.pending==="true") labels.push("未完了のタスクあり");
     toggle.dataset.pending=String(labels.length>1);
@@ -137,28 +280,32 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
   }
   async function update(key) {
     if (!entries[key]) return;
-    try { mark(key,(await api("/"+key+"?count=1")).pending); }
+    try {
+      const result=await api("/"+key+"?count=1");
+      if (key==="reservations") entries[key].textContent="予約　今日 "+result.today+"件";
+      mark(key,result.pending);
+    }
     catch(e) {
       if (!e.message.includes("オフ")) throw e;
       mark(key,false);
     }
   }
   async function count() {
-    await Promise.all([update("drafts"),update("tasks")]);
+    await Promise.all([update("reservations"),update("drafts"),update("tasks")]);
   }
   async function review(box,d,done,paste) {
     const {kind,content,version,id}=d;
     box.append(el("h2",kinds[kind]));
     if (id) {
       box.append(el("small",sources[d.source]+" ・ "+(d.token_id?"トークン "+d.token_id:"スタッフ "+d.created_by)+" ・ "+stamp(d.created_at)));
-      if (d.original) {
+      if (d.original && kind!=="link" && kind!=="reservation") {
         const original=el("details");
         original.append(el("summary","投入時の原文"),el("pre",JSON.stringify(d.original,null,2)));
         box.append(original);
       }
       if (d.status!=="pending") {
         box.append(el("p",states[d.status]+"　"+stamp(d.resolved_at)+(d.reviewed_by?"　スタッフ "+d.reviewed_by:"")),
-          el("pre",content?JSON.stringify(content,null,2):"内容消去済み"),el("p",d.reason ?? ""));
+          el("pre",content?JSON.stringify(["link","reservation"].includes(kind)?{...content,external_id:"…"}:content,null,2):"内容消去済み"),el("p",d.reason ?? ""));
         return;
       }
     }
@@ -168,11 +315,24 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     }
     if (kind==="note") box.append(el("small","日付と出典を付け、入力した欄の末尾に追記します。"));
     const selected=await customer(box,d.customer_id,false);
-    const read=await fields(box,kind,content,true,d.original);
+    let read;
+    if (kind==="reservation") {
+      box.append(el("p",[content.name,content.phone].filter(Boolean).join("　")),
+        el("small","顧客を選んで承認すると仮予約になります。確定は予約台帳で行ってください。"));
+      read=await bookingInputs(box,content,today());
+    } else if (kind==="link") {
+      const ids=linkInputs(box,content);
+      const evidence=input(box,"根拠（個人情報は入力しないでください）",content.evidence);
+      read=()=>({...ids(),evidence:evidence.value});
+    } else read=await fields(box,kind,content,true,d.original);
     const path=id?"/drafts/"+id:"/drafts";
     const idempotency_key=id?undefined:crypto.randomUUID();
     async function save(approve) {
       const data={idempotency_key,customer_id:selected(),kind,version,content:read(),action:approve?"approve":"edit",text:paste};
+      if (kind==="reservation" && approve && data.customer_id) {
+        const {warnings}=await api("/reservations","POST",{...data.content,customer_id:data.customer_id,preview:true});
+        if (warnings.length && !confirm(warnings.join("\n")+"\nこのまま登録しますか？")) return;
+      }
       const send=()=>api(paste?"/summary/"+(approve?"apply":"save"):path,"POST",data);
       try {await send();}
       catch(e) {
@@ -196,6 +356,7 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
       },"danger"));
     }
   }
+  if (flags.reservations) entries.reservations=insightEntry("予約",calendar);
   if (flags.drafts) {
     entries.drafts=insightEntry("下書き",async panel=>{
       const list=el("div","","work");
@@ -205,7 +366,7 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
         list.replaceChildren(el("h2",states[status]));
         async function showDraft(d) {
           const box=el("div");
-          await review(box,d,async()=>{close();await render(status,page);if (d.kind==="task") await update("tasks");await refresh();});
+          await review(box,d,async()=>{close();await render(status,page);if (d.kind==="task") await update("tasks");if (d.kind==="reservation") await update("reservations");await refresh();});
           open(box);
         }
         for (const d of result.items) list.append(action([kinds[d.kind],d.name || "顧客未選択",sources[d.source],stamp(d.created_at)].join("　"),
@@ -214,7 +375,7 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
         if (page>1) list.append(button("前へ",()=>render(status,page-1)));
         if (result.more) list.append(button("次へ",()=>render(status,page+1)));
         const add=row();
-        for (const kind of Object.keys(kinds)) if (kind!=="task" || flags.tasks)
+        for (const kind of Object.keys(kinds)) if (kind!=="reservation" && (kind!=="task" || flags.tasks) && (kind!=="link" || flags.customer_links))
           add.append(action("＋ "+kinds[kind],()=>showDraft({kind,content:{}})));
         list.append(add);
       }
@@ -330,5 +491,5 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     },"primary"));
     settings.append(box);
   }
-  return {modal,error,count,close,pasteButton,hideSecret};
+  return {customerWork,modal,error,count,close,pasteButton,hideSecret};
 }
