@@ -9,7 +9,10 @@ function node() {
     prepend(...items){this.children.unshift(...items)},
     replaceChildren(...items){this.children=items},
     reset(){this.cleared=true},close(){this.open=false},showModal(){this.open=true},
-    setAttribute(k,v){this[k]=v},dataset:{},
+    setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]},dataset:{},
+    querySelectorAll(selector) {
+      return this.children.flatMap(c=>[...(c.className?.split(" ").includes(selector.slice(1)) ? [c] : []),...c.querySelectorAll(selector)]);
+    },
     contains(target){return this===target || this.children.some(c=>c.contains(target))},
     focus(){this.focused=true}
   };
@@ -20,6 +23,15 @@ async function tab(channels=[], fetch, confirm=()=>false) {
     if (!nodes.has(selector)) nodes.set(selector,node());
     return nodes.get(selector);
   }
+  const html=readFileSync("public/index.html","utf8");
+  for (const [,id] of html.matchAll(/<button aria-controls="([^"]+)"><svg/g)) {
+    const item=node();
+    item.setAttribute("aria-controls",id);
+    get("#"+id).id=id;
+    get("#settings-nav").append(item);
+  }
+  get("#staff-admin").hidden=true;
+  get("#invite").elements=[];
   const events={};
   const state={status:200};
   const context={
@@ -237,9 +249,9 @@ async function menuTab(role,flags) {
 test("メニューの順序と権限、機能オフ、ロゴのリンク先",async()=>{
   const html=readFileSync("public/index.html","utf8");
   assert.match(html,/<a id="home" href="\/">[^]*?Pixelカルテ\s*<span id="shop-name"><\/span>\s*<\/strong><\/a>/);
-  assert.match(html,/id="menu" hidden>\s*<div id="features"><\/div>\s*<div class="account"><\/div>\s*<a [^>]*id="logout">ログアウト/);
+  assert.match(html,/id="menu" hidden>\s*<h2>業務<\/h2>\s*<div id="features"><\/div>\s*<h2>分析・データ<\/h2>\s*<div id="analytics"><\/div>\s*<h2>アカウント<\/h2>\s*<div class="account"><\/div>\s*<a [^>]*id="logout">ログアウト/);
   const all={drafts:true,tasks:true,lists:true,reports:true,csv:true,summary:true};
-  const labels=({get})=>[...get("#features").children,...get(".account").children].map(b=>b.textContent);
+  const labels=({get})=>[...get("#features").children,...get("#analytics").children,...get(".account").children].map(b=>b.textContent);
   assert.deepEqual(labels(await menuTab("owner",all)),["下書き","タスク","リスト","集計","CSV","パスワード変更","設定"]);
   const staff=await menuTab("staff",all);
   assert.deepEqual(labels(staff),["下書き","タスク","リスト","パスワード変更","指示文"]);
@@ -284,4 +296,110 @@ test("赤丸は有効な下書き・タスクのいずれかが残る間だけ�
     }
     assert.ok(counts.every(k=>flags[k]));
   }
+});
+
+async function settingsTab(confirm,write) {
+  const result=await tab([],async(path,options)=>{
+    if (options.method!=="GET" && !path.includes("/search")) return write(path,options);
+    if (path.endsWith("/me")) return Response.json({id:1,role:"owner",shop_name:"架空店"});
+    if (path.endsWith("/version")) return Response.json({app_version:"0.3.0",schema_version:11});
+    if (path.endsWith("/staff") || path.endsWith("/deletions")) return Response.json([]);
+    if (path.endsWith("/feature-flags")) return Response.json({flags:{lists:true,drafts:false}});
+    if (path.endsWith("/counseling-items") || path.endsWith("/channel-options"))
+      return Response.json({items:[1,2].map(id=>({id,sort_order:id,label:"架空"+id,key:"key_"+id,active:1}))});
+    return Response.json({items:[]});
+  },confirm);
+  const {get}=result;
+  await get(".account").children.find(b=>b.textContent==="設定").onclick();
+  assert.equal(get("#error").textContent,"");
+  const tabs=get("#settings-nav").children;
+  return {...result,tabs,select:id=>tabs.find(t=>t["aria-controls"]===id).onclick()};
+}
+
+test("設定は6画面を切り替え、未保存の店名は移動をキャンセルすると残り、破棄すると戻る",async()=>{
+  let discard=false;
+  const {get,tabs,events,select}=await settingsTab(()=>discard);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(tabs.map(t=>t["aria-controls"]),["shop-settings","members","counseling","channels","ai-settings","options"]);
+  assert.equal(tabs[0]["aria-current"],"true");
+  assert.match(get("#version-status").textContent,/接続中.*アプリ 0.3.0.*スキーマ 11/s);
+  const input=get("#shop-settings input");
+  input.value="架空店🌸";
+  input.oninput();
+  assert.equal(get("#shop-length").textContent,"4 / 50");
+  let prevented=false;
+  events.beforeunload({preventDefault(){prevented=true}});
+  assert.ok(prevented);
+  select("members");
+  assert.equal(input.value,"架空店🌸");
+  assert.equal(get("#shop-settings").hidden,false);
+  discard=true;
+  select("members");
+  assert.equal(input.value,"架空店");
+  assert.equal(get("#shop-settings").hidden,true);
+  assert.equal(tabs[1]["aria-current"],"true");
+  assert.equal(tabs.filter(t=>t["aria-current"]==="true").length,1);
+  get("#staff-back").onclick();
+  assert.equal(get("#staff-admin").hidden,true);
+});
+
+test("カウンセリング項目の並び替えと改名は保存まで送信せず、一部失敗後は未保存分だけ再試行",async()=>{
+  const calls=[];
+  const {get,select}=await settingsTab(()=>false,(path,options)=>{
+    const data=JSON.parse(options.body);
+    calls.push([path,data]);
+    if (calls.length===2) return Response.json({error:"架空エラー"},{status:409});
+    return Response.json({...data,id:Number(path.split("/").at(-1))});
+  });
+  select("counseling");
+  const [heading,status,,,list]=get("#counseling").children;
+  const [order,label,,check]=list.children[0].children;
+  assert.equal(order.children[0].draggable,true);
+  label.value="架空改名";label.oninput();
+  check.children[0].checked=false;check.children[0].onchange();
+  await order.children.at(-1).onclick();
+  assert.equal(list.children[1].children[1].value,"架空改名");
+  assert.equal(calls.length,0);
+  await heading.children[1].onclick();
+  assert.match(status.textContent,/一部/);
+  assert.deepEqual(calls[0],["/api/v1/counseling-items/1",{sort_order:2,label:"架空改名",active:0}]);
+  await heading.children[1].onclick();
+  assert.equal(calls.length,3);
+  assert.deepEqual(calls[1],calls[2]);
+  assert.equal(status.textContent,"保存しました。");
+});
+
+test("来店経路は削除・追加を保存まで保留し、オプションは変更したスイッチだけ送信",async()=>{
+  const calls=[];
+  const {get,select}=await settingsTab(()=>true,(path,options)=>{
+    const data=options.body ? JSON.parse(options.body) : {};
+    calls.push([path,options.method,data]);
+    return Response.json({...data,id:3,sort_order:3});
+  });
+  select("channels");
+  const [heading,,,list,add]=get("#channels").children;
+  await list.children[0].children.at(-1).onclick();
+  add.children[0].value="架空紹介";
+  await add.children[1].onclick();
+  assert.equal(calls.length,0);
+  await heading.children[1].onclick();
+  assert.deepEqual(calls,[["/api/v1/channel-options/1","DELETE",{}],["/api/v1/channel-options","POST",{label:"架空紹介"}]]);
+  select("options");
+  const options=get("#options").children;
+  const switches=options.slice(2,-1).map(label=>label.children[0]);
+  assert.equal(switches.length,8);
+  assert.ok(switches.every(input=>input.role==="switch"));
+  switches[0].checked=false;
+  await options[0].children[1].onclick();
+  assert.deepEqual(calls.slice(2),[["/api/v1/feature-flags","PUT",{key:"lists",enabled:false}]]);
+});
+
+test("業務と分析・データは別グループで、空のグループ見出しを隠す",async()=>{
+  const {get}=await menuTab("owner",{reports:true,csv:true,lists:true});
+  assert.deepEqual(get("#features").children.map(b=>b.textContent),["リスト"]);
+  assert.deepEqual(get("#analytics").children.map(b=>b.textContent),["集計","CSV"]);
+  const staff=await menuTab("staff",{reports:true,csv:true});
+  assert.equal(staff.get("#features").children.length,0);
+  assert.equal(staff.get("#analytics").children.length,0);
+  assert.match(readFileSync("public/style.css","utf8"),/#menu h2:has\(\+ :empty\)\s*\{ display: none/);
 });

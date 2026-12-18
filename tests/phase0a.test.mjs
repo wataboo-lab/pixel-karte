@@ -211,7 +211,7 @@ test("版の通信失敗後も設定で店名を保存できる",async()=>{
   };
   await runInNewContext(readFileSync("public/app.js","utf8"),context);
   await get(".account").children.find(b=>b.textContent==="設定").onclick();
-  assert.match(get("#version-status").textContent,/確認できません/);
+  assert.equal(get("#version-status").textContent,"");
   get("#shop-settings input").value="架空店";
   await get("#shop-settings").onsubmit();
   assert.equal(get("#shop-name").textContent,"架空店");

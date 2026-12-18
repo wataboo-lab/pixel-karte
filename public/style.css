@@ -319,9 +319,6 @@ html:has(.drawing.expanded) { overflow: hidden }
 /* スタッフ管理 */
 main[hidden] { display: none }
 .identity button { flex: none; font-size: 15px; padding-inline: 10px }
-#staff-admin { max-width: 960px; margin: auto; padding: 18px var(--gutter) 48px; font-size: 16px }
-#staff-admin h2 { font-size: 18px }
-#staff-admin button { font-size: 15px; padding-inline: 10px }
 #invite {
   margin: 16px 0 24px; padding: 16px; background: var(--sidebar); border-radius: 8px;
   display: grid; grid-template-columns: 1fr 1.5fr 140px auto; gap: 12px; align-items: end;
@@ -330,12 +327,6 @@ main[hidden] { display: none }
 #invite p { font-size: 15px; border-top: 1px solid var(--line); padding-top: 12px }
 #invite p:empty { display: none }
 #invite label { min-width: 0 }
-.staff-member { border-top: 1px solid var(--line); padding: 16px 0 }
-#staff-list { margin-top: 10px }
-.staff-member small { font-size: 14px }
-.staff-member > small { display: block; margin-top: 3px }
-.staff-member .row + small + .row { margin-top: 12px }
-.staff-member .row > button:first-child { margin-right: 0 }
 .staff-state { font-size: 14px; background: #eeeef0; border-radius: 4px; padding: 3px 9px }
 @media (max-width: 760px) {
   #invite { grid-template-columns: 1fr 1fr; gap: 10px }
@@ -347,7 +338,6 @@ main[hidden] { display: none }
 #credentials form, #handoff[open] { display:grid; gap:18px }
 #credentials input:read-only { background:var(--sidebar) }
 #handoff textarea { font-size:16px }
-.staff-member > .row:last-child:not(:first-child) { margin-top:12px; gap:8px }
 @media (max-width:760px) {
   #invite { grid-template-columns:repeat(2,minmax(0,1fr)) }
   #invite label:nth-of-type(3), #invite .primary { grid-column:1/-1 }
@@ -365,10 +355,6 @@ header strong { min-width: 0; flex: 1 }
 header strong svg { flex: none }
 #shop-name { font-size: .8em; overflow: hidden; text-overflow: ellipsis }
 #shop-name:empty, #shop-settings [role=status]:empty { display: none }
-#shop-settings {
-  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end;
-  gap: 8px 12px; margin: 16px 0; padding: 16px; background: var(--sidebar); border-radius: 8px;
-}
 #shop-settings p { grid-column: 1/-1; font-size: 14px }
 #shop-help { color: var(--muted) }
 .insights { margin: 24px auto; padding: 24px; max-width: 1200px; overflow-x: auto; }
@@ -379,10 +365,6 @@ header strong svg { flex: none }
 section > .visit-summary { margin: 12px 0; }
 article .visit-notes { grid-column: 1 / -1; padding: 8px 0; }
 article .visit-notes p { margin: 6px 0; white-space: pre-wrap; }
-#staff-admin section { padding: 16px; margin-block: 16px; background: var(--sidebar); border-radius: 8px; }
-#staff-admin input[type=checkbox] { width: 20px; height: 20px; min-height: 0; display: inline-block; }
-#staff-admin section .row > input[type=text], #staff-admin section .row > input:not([type]) { flex: 1; }
-#staff-admin section .row > input[type=number] { width: 90px; }
 
 .work { min-width: 0; overflow-wrap: anywhere }
 .work .row, .insights > .row { flex-wrap: wrap; gap: 8px; margin-block: 12px }
@@ -405,3 +387,136 @@ dialog.work .work-error { position: sticky; top: 0; background: white; padding-b
 .work .review-flag input { width: 44px; height: 44px; margin: 0; appearance: none; padding: 0; border: none; display: grid; place-items: center }
 .work .review-flag input::before { content: ""; width: 18px; height: 18px; border: 1px solid #777; border-radius: 4px }
 .work .review-flag input:checked::before { content: "✓"; background: #234b80; color: white; text-align: center; line-height: 18px }
+
+/* メニューと店舗設定 */
+#menu h2 { font-size: 13px; color: var(--muted); padding: 10px 14px 4px }
+#menu h2:has(+ :empty) { display: none }
+#menu div:not(:empty) { border-bottom: 1px solid var(--line); padding-bottom: 6px }
+#menu .account:not(:empty) { border: none; padding: 0 }
+#staff-admin {
+  display: grid; grid-template-columns: max(270px,24.6%) minmax(0,1fr);
+  min-height: calc(100dvh - clamp(56px,4.3vw,70px)); font-size: clamp(16px,1.4vw,22px);
+}
+#staff-admin > :not(.settings-side) { padding: 3vw 2vw 48px 3vw; min-width: 0 }
+.settings-side { display: flex; flex-direction: column; background: var(--sidebar); border-right: 1px solid var(--line) }
+.settings-side .row { padding: 2vw 1.3vw 1.6vw 2vw }
+#staff-back, #settings-nav button, .plain { border: none; background: transparent; padding: 0 }
+#staff-back { font-size: clamp(14px,1.15vw,19px) }
+#staff-back:hover, .plain:hover { text-decoration: underline }
+#settings-nav button {
+  display: flex; align-items: center; gap: 1.5vw; width: 100%; padding: 1vw 2vw;
+  min-height: max(52px,4.3vw); text-align: left; border-radius: 0;
+}
+#settings-nav button:hover, .plain:hover { background: #00000009 }
+#settings-nav button[aria-current=true] { background: #e1edfc }
+#settings-nav svg { flex: none; width: 1.35em; height: 1.35em; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round }
+#version-status { margin-top: auto; padding: 2vw; font-size: clamp(14px,1.2vw,18px); line-height: 2; color: var(--ink) }
+#version-status:empty, #staff-admin [role=status]:empty { display: none }
+#version-status::before { content: ""; display: inline-block; width: .7em; height: .7em; background: #398e48; border-radius: 50%; margin-right: .55em }
+.settings-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 2vw }
+#staff-admin h2 { font-size: clamp(25px,2.5vw,40px) }
+#staff-admin h3, #shop-settings label { font-size: clamp(20px,2vw,32px); color: var(--ink); font-weight: 700 }
+#staff-admin button:not(#staff-back) { font-size: inherit }
+#staff-admin .primary { padding-inline: 1.3em; white-space: nowrap }
+#staff-admin input:not([type=checkbox]), #staff-admin textarea, #staff-admin select { font: 400 clamp(16px,1.4vw,22px)/1.5 system-ui,sans-serif; min-height: max(44px,3.5vw) }
+#shop-settings .settings-title { padding-bottom: 2.5vw; border-bottom: 1px solid var(--line) }
+#shop-settings input { margin-top: 1.5vw }
+#shop-length { display: block; text-align: right; font-size: 15px; margin: 6px 0 }
+#staff-admin p, #staff-admin small { font-size: clamp(14px,1.25vw,19px) }
+#staff-admin [role=status]:not(:empty) { margin-bottom: 12px }
+#staff-admin #version-status { margin-bottom: 0 }
+.setting-line, .headings, .staff-member { border-bottom: 1px solid var(--line) }
+.headings { color: var(--muted); font-size: .9em; padding-block: 12px }
+.member-grid, .counsel-grid, .channel-line { display: grid; align-items: center; gap: 1.5vw; padding-inline: .6vw }
+.member-grid { grid-template-columns: 1.3fr 1.1fr 1fr .9fr auto 44px }
+.member-grid.headings { grid-template-columns: 1.3fr 1.1fr 1fr .9fr 5em 44px }
+.staff-member { padding-block: .9vw }
+.member-grid b { font-weight: 500 }
+.staff-state { justify-self: start; white-space: nowrap }
+.edit-member { width: 5em; padding: 0 }
+.edit-member::before { content: "✎"; margin-right: .4em }
+.staff-member .row { margin-top: 12px }
+#members h3, .token-box { border-top: 1px solid var(--line); margin-top: 8vw; padding-top: 2.2vw }
+#members > p { margin-block: 1vw }
+.login-url-row { max-width: 64vw }
+.copy::before, #copy-login-url::before {
+  content: ""; display: inline-block; width: .65em; height: .8em; margin-right: .65em;
+  border: 1.5px solid; border-radius: 2px; box-shadow: 3px -3px white, 4px -4px currentColor;
+}
+.setting-line { min-height: max(60px,4.8vw); padding-block: .8vw }
+.counsel-grid { grid-template-columns: 140px minmax(0,1.8fr) minmax(0,1fr) 80px; min-height: 5.7vw }
+.counsel-grid.headings { min-height: auto; margin-top: 1.5vw }
+.counsel-grid.headings :first-child, .counsel-grid.headings :last-child { text-align: center }
+.order { display: flex; align-items: center; gap: 4px }
+.handle { font-size: 1.35em; cursor: grab; user-select: none }
+.move { color: var(--muted) }
+.move:disabled { opacity: .25; cursor: default }
+.enable-item { display: grid; place-items: center; cursor: pointer }
+.enable-item input { width: 24px; height: 24px; min-height: 0; accent-color: #333; margin: 0; cursor: pointer }
+.channel-line { grid-template-columns: auto 1fr auto }
+#channels > p, #counseling > p { margin-bottom: 1.5vw }
+.add-item, #channels > .row { margin-top: 2.5vw }
+#channels > .row input { flex: 1 }
+.trash { position: relative }
+.trash::before, .trash::after {
+  content: ""; position: absolute; left: 50%; top: 50%; transform: translateX(-50%);
+  border: 1.5px solid currentColor; border-radius: 2px;
+}
+.trash::before { width: 6px; height: 3px; margin-top: -10px }
+.trash::after { width: 12px; height: 14px; margin-top: -6px; box-shadow: 0 -3px 0 -2px currentColor }
+.counsel-grid:has(.trash) { grid-template-columns: 140px 1.8fr 1fr 44px 44px }
+.feature-switch { display: flex; justify-content: space-between; align-items: center; font: inherit; color: inherit; cursor: pointer; padding-inline: .5vw }
+.feature-switch input {
+  appearance: none; border: none; border-radius: 30px; width: 52px; height: 26px; min-height: 0;
+  padding: 3px; background: #aaa; margin: 0; cursor: pointer;
+}
+.feature-switch input::before { content: ""; display: block; height: 20px; width: 20px; background: white; border-radius: 50% }
+.feature-switch input:checked { background: #333 }
+.feature-switch input:checked::before { transform: translateX(26px) }
+#options small { display: block; margin-top: 24px }
+.ai-template { margin-top: 3.5vw }
+#staff-admin .ai-template textarea { font-size: clamp(16px,1.25vw,20px); margin: 1.5vw 0 0; padding: .9em; line-height: 1.8 }
+.token-box { margin-top: 3vw }
+.token-fields { display: grid; grid-template-columns: 2fr 1fr auto; gap: 1.5vw; align-items: end }
+.token-fields label { min-width: 0; margin: 0 }
+
+@media (max-width: 960px) {
+  #staff-admin { display: block }
+  #staff-admin > :not(.settings-side) { padding: 24px 16px 40px }
+  .settings-side { border: none; border-bottom: 1px solid var(--line) }
+  .settings-side .row { padding: 4px 16px }
+  #settings-nav { display: grid; grid-template-columns: repeat(3,1fr) }
+  #settings-nav button { min-height: 48px; padding: 6px 10px; gap: 6px }
+  #staff-admin #version-status { padding: 4px 16px; white-space: pre-line; line-height: 1.5; font-size: 13px }
+  .settings-title { margin-bottom: 20px }
+  .login-url-row { max-width: none }
+}
+@media (max-width: 680px) {
+  #settings-nav { grid-template-columns: repeat(2,1fr) }
+  #staff-admin #settings-nav button { font-size: 14px }
+  .settings-title { flex-wrap: wrap }
+  #staff-admin h2 { font-size: 22px }
+  #staff-admin .primary { padding-inline: 10px }
+  #staff-admin .settings-title .primary { margin-left: auto; font-size: 14px }
+  #shop-settings .settings-title { padding-bottom: 18px }
+  #shop-settings input, .ai-template textarea { margin-top: 12px }
+  #members h3, .token-box { padding-top: 24px; margin-top: 32px }
+  #members > p { margin-block: 12px }
+  .headings { display: none }
+  .staff-member { padding: 14px 0 }
+  .member-grid { grid-template-columns: 1fr auto auto; gap: 8px }
+  .member-grid b { grid-column: 1/-1 }
+  .member-grid > span:nth-child(2)::before { content: "ID　" }
+  .member-grid .edit-member { grid-column: 1/3; justify-self: end }
+  .counsel-grid, .counsel-grid:has(.trash) { grid-template-columns: 1fr auto auto; gap: 6px; padding-block: 14px }
+  .counsel-grid > input { grid-row: 1; grid-column: 1/-1 }
+  .counsel-grid small { grid-row: 2; grid-column: 1/-1 }
+  .enable-item { display: flex; align-items: center; gap: 6px }
+  .enable-item::before { content: "有効"; font-size: 14px }
+  .channel-line { gap: 8px }
+  #channels > .row, .add-item { margin-top: 18px }
+  .token-fields { grid-template-columns: 1fr; gap: 12px }
+  .ai-template { margin-top: 24px }
+  .ai-template .row, .token-box .row { align-items: center }
+  #staff-admin .copy { font-size: 14px }
+}
