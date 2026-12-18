@@ -5,7 +5,7 @@ const noteFields=[["feature","特徴"],["preference","好み"],["ng_note","NG"],
 const stamp=s=>s?new Date(s.replace(" ","T")+"Z").toLocaleString("ja-JP"):"—";
 const local=d=>new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
 
-export function workScreens({el,row,button,api,owner,actor,format,featureFlags:flags,insightEntry,visitFields,lines,settings,refresh}) {
+export function workScreens({el,row,button,api,owner,actor,format,featureFlags:flags,insightEntry,toggle,visitFields,lines,settings,refresh}) {
   let secret;
   const modal=el("dialog","","work"),error=el("p","","work-error"),body=el("div");
   error.setAttribute("role","alert");
@@ -123,12 +123,28 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     }
     return ()=>{const result=reviewable?{review_fields:[]}:{};for(const fn of read) fn(result);return result;};
   }
-  let badge;
-  async function count() {
-    if (badge) {
-      try {badge.textContent=String((await api("/drafts?count=1")).pending);}
-      catch(e) {badge.textContent="—";if (!e.message.includes("オフ")) throw e;}
+  const entries = {};
+  function mark(key,pending) {
+    const entry=entries[key];
+    entry.dataset.pending=String(!!pending);
+    const state=key==="drafts" ? "未確認あり" : "未完了あり";
+    entry.setAttribute("aria-label",entry.textContent+(pending ? "、"+state : ""));
+    const labels=["メニュー"];
+    if (entries.drafts?.dataset.pending==="true") labels.push("未確認の下書きあり");
+    if (entries.tasks?.dataset.pending==="true") labels.push("未完了のタスクあり");
+    toggle.dataset.pending=String(labels.length>1);
+    toggle.setAttribute("aria-label",labels.join("、"));
+  }
+  async function update(key) {
+    if (!entries[key]) return;
+    try { mark(key,(await api("/"+key+"?count=1")).pending); }
+    catch(e) {
+      if (!e.message.includes("オフ")) throw e;
+      mark(key,false);
     }
+  }
+  async function count() {
+    await Promise.all([update("drafts"),update("tasks")]);
   }
   async function review(box,d,done,paste) {
     const {kind,content,version,id}=d;
@@ -181,15 +197,15 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     }
   }
   if (flags.drafts) {
-    const entry=insightEntry("下書き",async panel=>{
+    entries.drafts=insightEntry("下書き",async panel=>{
       const list=el("div","","work");
       async function render(status="pending",page=1) {
         const result=await api("/drafts?status="+status+"&page="+page);
-        badge.textContent=result.pending;
+        mark("drafts",result.pending);
         list.replaceChildren(el("h2",states[status]));
         async function showDraft(d) {
           const box=el("div");
-          await review(box,d,async()=>{close();await render(status,page);await refresh();});
+          await review(box,d,async()=>{close();await render(status,page);if (d.kind==="task") await update("tasks");await refresh();});
           open(box);
         }
         for (const d of result.items) list.append(action([kinds[d.kind],d.name || "顧客未選択",sources[d.source],stamp(d.created_at)].join("　"),
@@ -205,10 +221,8 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
       panel.append(row(...Object.keys(states).filter(s=>s!=="expired" || owner).map(s=>button(states[s],()=>render(s)))),list);
       await render();
     });
-    badge=el("span","0","work-count");
-    entry.append(badge);
   }
-  if (flags.tasks) insightEntry("タスク",async panel=>{
+  if (flags.tasks) entries.tasks=insightEntry("タスク",async panel=>{
     const list=el("div","","work");
     async function edit(t={}) {
       const box=el("div");
@@ -223,6 +237,7 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     }
     async function render(done=false) {
       const result=await api("/tasks?done="+Number(done));
+      if (!done) mark("tasks",result.items.length);
       list.replaceChildren(el("h2",done?"完了済み":"未完了"));
       for (const t of result.items) {
         const item=el("div","","work-item"),controls=row();
@@ -273,7 +288,7 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     const notice=el("small");
     template.append(button("指示文をコピー",async()=>{await navigator.clipboard.writeText(copy.value);notice.textContent="コピーしました。";}),notice);
     if (owner) settings.append(template);
-    else insightEntry("指示文",panel=>panel.append(template));
+    else insightEntry("指示文",panel=>panel.append(template),document.querySelector(".identity"));
   }
   function hideSecret() {if (secret) close();}
   if (owner) {

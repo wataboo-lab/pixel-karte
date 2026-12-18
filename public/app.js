@@ -621,6 +621,26 @@ function edit(record, parent) {
 $("#search").onsubmit = run(() => { query = $("#search input").value; kanaOnly = $("#search [name=kana]").checked; return list(); });
 $("#new").onclick = () => edit({},null);
 $("#cancel").onclick = () => dialog.close();
+const menu = $("#menu"), toggle = $("#menu-toggle");
+function setMenu(open) {
+  menu.hidden = !open;
+  toggle.setAttribute("aria-expanded", String(open));
+}
+toggle.onclick = () => setMenu(menu.hidden);
+document.addEventListener("click", event => {
+  if (menu.hidden || toggle.contains(event.target)) return;
+  if (menu.contains(event.target)) {
+    if (!event.target.closest("button, a")) return;
+    if (menu.contains(document.activeElement)) toggle.focus();
+  }
+  setMenu(false);
+});
+document.addEventListener("keydown", event => {
+  if (!menu.hidden && event.key === "Escape") {
+    setMenu(false);
+    toggle.focus();
+  }
+});
 $("#logout").onclick = event => { event.preventDefault(); return logout(); };
 window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
 run(async () => {
@@ -644,7 +664,7 @@ run(async () => {
   if (Object.hasOwn(featureFlags,"drafts")) {
     const {workScreens}=await import("./work.js");
     if (locked) return;
-    work=workScreens({el,row,button,api,owner,actor,format,featureFlags,insightEntry,visitFields,lines,
+    work=workScreens({el,row,button,api,owner,actor,format,featureFlags,insightEntry,toggle,visitFields,lines,
       settings:$("#staff-admin"),refresh:async()=>{await list(page);if(selected) await show(selected);}});
     await work.count();
   }
@@ -681,7 +701,7 @@ function table(headers,rows) {
   for (const values of rows) {const tr=el("tr");for(const value of values) tr.append(el("td",String(value ?? '—')));t.append(tr);}
   return t;
 }
-function insightEntry(label,build) {
+function insightEntry(label,build,container=$("#features")) {
   const panel=el("section","","insights"); panel.hidden=true; document.body.append(panel); insightPanels.push(panel);
   const entry=button(label,async()=>{
     for (const screen of insightPanels) screen.hidden=true;
@@ -690,22 +710,22 @@ function insightEntry(label,build) {
     panel.replaceChildren(row(el("h1",label),button("顧客一覧に戻る",()=>{panel.hidden=true;panel.replaceChildren();$("main").hidden=false;})));
     await build(panel);
   });
-  $(".account").append(entry);
+  container.append(entry);
   return entry;
 }
 function insightScreens() {
   if (featureFlags.lists) insightEntry("リスト",async panel=>{
-    const days=el("input"); days.type="number";days.min=1;days.max=36500;days.value=90;days.setAttribute("aria-label","休眠日数");
+    const days=el("input"); days.type="number";days.min=1;days.max=36500;days.value=90;days.setAttribute("aria-label","ご無沙汰日数");
     const content=el("div");
     async function render() {
       const data=await api("/lists?days="+days.value);content.replaceChildren();
-      for (const [key,title] of [["dormant","休眠"],["birthday","今月の誕生月"],["overdue","平均来店間隔の1.5倍超過"]]) {
+      for (const [key,title] of [["birthday","今月の誕生月"],["overdue","平均来店間隔の1.5倍超過"],["dormant","ご無沙汰リスト"]]) {
         content.append(el("h2",title));
         for (const c of data[key]) content.append(button(c.name+" / No. "+c.id+" / 最終来店 "+(c.last_visit ? format(c.last_visit):"—")+" / "+c.visit_count+"回",async()=>{panel.hidden=true;$("main").hidden=false;await show(c.id);}));
         if (!data[key].length) content.append(el("p","該当なし"));
       }
     }
-    panel.append(row(el("span","休眠日数"),days,button("更新",render)),content);await render();
+    panel.append(row(el("span","ご無沙汰日数"),days,button("更新",render)),content);await render();
   });
   if (owner && featureFlags.reports) insightEntry("集計",async panel=>{
     const month=el("input");month.type="month";month.value=new Date().toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"}).slice(0,7);month.setAttribute("aria-label","集計年月");

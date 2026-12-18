@@ -277,3 +277,17 @@ test("0011は既存資格と台帳を保持し、4機能を有効化。旧プレ
   await call("/customers/1/visits/draft","POST",visit,200);
   await call("/agent-tokens","GET",undefined,403);
 });
+
+test("タスク通知は未完了の有無だけを返し、オフのときは拒否する",async t=>{
+  const {call,flag}=fixture(t);
+  const pending=()=>call("/tasks?count=1");
+  assert.deepEqual(await pending(),{pending:false});
+  await call("/tasks","POST",{customer_id:1,text:"架空"},201);
+  assert.deepEqual(await pending(),{pending:true});
+  await call("/tasks/1","POST",{action:"complete",version:1});
+  assert.deepEqual(await pending(),{pending:false});
+  await call("/tasks","POST",{text:"架空"},201);
+  assert.deepEqual(await pending(),{pending:true});
+  await flag("tasks",false);
+  await call("/tasks?count=1","GET",undefined,403);
+});

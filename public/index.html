@@ -8,21 +8,30 @@
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/app.js"></script>
 <header>
-  <strong>
+  <a id="home" href="/"><strong>
     <svg aria-hidden="true" width="28" height="35" viewBox="0 0 20 25" fill="currentColor">
       <path d="M0 0h15v5H5v8h10v4H5v8H0zM15 5h5v8h-5z"/>
     </svg>
     Pixelカルテ
     <span id="shop-name"></span>
-  </strong>
-  <div class="account">
+  </strong></a>
+  <div class="identity">
     <svg aria-hidden="true" width="28" height="30" viewBox="0 0 28 30" fill="none" stroke="currentColor" stroke-width="2">
       <circle cx="14" cy="8" r="6.5"/>
       <path d="M1 28q0-10 13-10t13 10Z"/>
     </svg>
     <span id="user"></span>
   </div>
-  <a href="/" id="logout">ログアウト</a>
+  <button id="menu-toggle" aria-label="メニュー" aria-expanded="false" aria-controls="menu">
+    <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+      <path d="M2 5h20M2 12h20M2 19h20"/>
+    </svg>
+  </button>
+  <div id="menu" hidden>
+    <div id="features"></div>
+    <div class="account"></div>
+    <a href="/" id="logout">ログアウト</a>
+  </div>
 </header>
 <p role="alert" id="error"></p>
 <div id="pending"></div>

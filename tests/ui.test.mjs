@@ -9,7 +9,9 @@ function node() {
     prepend(...items){this.children.unshift(...items)},
     replaceChildren(...items){this.children=items},
     reset(){this.cleared=true},close(){this.open=false},showModal(){this.open=true},
-    setAttribute(){},dataset:{}
+    setAttribute(k,v){this[k]=v},dataset:{},
+    contains(target){return this===target || this.children.some(c=>c.contains(target))},
+    focus(){this.focused=true}
   };
 }
 async function tab(channels=[], fetch, confirm=()=>false) {
@@ -40,7 +42,9 @@ async function tab(channels=[], fetch, confirm=()=>false) {
     }
   };
   if (fetch) context.fetch=fetch;
-  await runInNewContext(readFileSync("public/app.js","utf8"),context);
+  const workSource=readFileSync("public/work.js","utf8").replace("export function workScreens","function workScreens");
+  runInNewContext(workSource,context);
+  await runInNewContext(readFileSync("public/app.js","utf8").replace('const {workScreens}=await import("./work.js");',''),context);
   return {get,context,events,state};
 }
 
@@ -213,4 +217,68 @@ test("設定のスタッフ削除は名前・IDと取り消し不可を確認し
   await remove.onclick();
   assert.deepEqual(posts,[{id:2,action:"delete"}]);
   assert.equal(roster.children.length,1);
+});
+
+async function menuTab(role,flags) {
+  const pending={drafts:0,tasks:false}, counts=[];
+  const tabState=await tab([],async path=>{
+    if (path.endsWith("/me")) return Response.json({id:1,role,login_id:"fake"});
+    if (path.endsWith("/feature-flags")) return Response.json({flags});
+    if (path.endsWith("/deletions")) return Response.json([]);
+    if (path.includes("/lists?")) return Response.json({birthday:[],overdue:[],dormant:[]});
+    const key=path.match(/\/(drafts|tasks)\?count=1$/)?.[1];
+    if (key) {counts.push(key);return Response.json({pending:pending[key]});}
+    return Response.json({items:[]});
+  });
+  assert.equal(tabState.get("#error").textContent,"");
+  return {...tabState,pending,counts};
+}
+
+test("メニューの順序と権限、機能オフ、ロゴのリンク先",async()=>{
+  const html=readFileSync("public/index.html","utf8");
+  assert.match(html,/<a id="home" href="\/">[^]*?Pixelカルテ\s*<span id="shop-name"><\/span>\s*<\/strong><\/a>/);
+  assert.match(html,/id="menu" hidden>\s*<div id="features"><\/div>\s*<div class="account"><\/div>\s*<a [^>]*id="logout">ログアウト/);
+  const all={drafts:true,tasks:true,lists:true,reports:true,csv:true};
+  const labels=({get})=>[...get("#features").children,...get(".account").children].map(b=>b.textContent);
+  assert.deepEqual(labels(await menuTab("owner",all)),["下書き","タスク","リスト","集計","CSV","パスワード変更","設定"]);
+  assert.deepEqual(labels(await menuTab("staff",all)),["下書き","タスク","リスト","パスワード変更"]);
+  const off=await menuTab("owner",{drafts:false,tasks:false});
+  assert.deepEqual(labels(off),["パスワード変更","設定"]);
+  assert.deepEqual(off.counts,[]);
+});
+
+test("メニューは外側・Escape・項目選択で閉じ、リスト名と順序を表示する",async()=>{
+  const {get,events,context}=await menuTab("staff",{lists:true});
+  const toggle=get("#menu-toggle"), menu=get("#menu"), item=get("#features").children[0];
+  menu.hidden=true;
+  menu.append(get("#features"));
+  item.closest=()=>item;
+  for (const close of [()=>events.click({target:node()}),()=>events.keydown({key:"Escape"}),()=>events.click({target:item})]) {
+    toggle.onclick();
+    assert.equal(toggle["aria-expanded"],"true");
+    close();
+    assert.equal(menu.hidden,true);
+    assert.equal(toggle["aria-expanded"],"false");
+  }
+  assert.ok(toggle.focused);
+  await item.onclick();
+  const [,filters,content]=context.document.body.children.at(-1).children;
+  assert.equal(filters.children[0].textContent,"ご無沙汰日数");
+  assert.equal(filters.children[1]["aria-label"],"ご無沙汰日数");
+  assert.deepEqual(content.children.map(n=>n.textContent),["今月の誕生月","該当なし","平均来店間隔の1.5倍超過","該当なし","ご無沙汰リスト","該当なし"]);
+});
+
+test("赤丸は有効な下書き・タスクのいずれかが残る間だけ表示する",async()=>{
+  for (const flags of [{drafts:true,tasks:true},{drafts:false,tasks:true},{drafts:true,tasks:false}]) {
+    const {get,context,pending,counts}=await menuTab("staff",flags);
+    const enabled=Object.keys(flags).filter(k=>flags[k]);
+    assert.deepEqual(counts,enabled);
+    for (const [drafts,tasks] of [[2,false],[2,true],[0,true],[0,false]]) {
+      Object.assign(pending,{drafts,tasks});
+      await context.verify();
+      assert.equal(get("#menu-toggle").dataset.pending,String(enabled.some(k=>pending[k])));
+      assert.deepEqual(get("#features").children.map(b=>b.dataset.pending),enabled.map(k=>String(!!pending[k])));
+    }
+    assert.ok(counts.every(k=>flags[k]));
+  }
 });
