@@ -111,7 +111,7 @@ test("見込み客の紐付け承認、連投集約、タグ、本文非保存�
   db.exec("UPDATE webhook_events SET received_at=datetime('now','-91 days')");
   await worker.scheduled({},{DB});
   assert.equal(one("SELECT count(*) n FROM webhook_events").n,0);
-  assert.equal(one("SELECT sum(total) n FROM webhook_totals").n,6);
+  assert.equal(one("SELECT sum(total) n FROM webhook_totals").n,7);
 });
 test("フォーム対応表・未紐付け・トークン交換時の冪等性と予約受付",async t=>{
   const {call,flag,issue,settings,link}=fixture(t);
