@@ -1,4 +1,6 @@
-import { drafts } from "./routes/drafts.ts";
+import { links } from "./routes/links.ts";
+import { reservations, eraseExpired } from "./routes/reservations.ts";
+import { cleanup, drafts } from "./routes/drafts.ts";
 import { tasks } from "./routes/tasks.ts";
 import { featureGuard, features } from "./routes/features.ts";
 import { compare } from "./routes/compare.ts";
@@ -28,6 +30,10 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
   const ctx = {req,db,user,auth,bucket,url,path,method,sql};
   if (path==="/feature-flags") return features(ctx);
   await featureGuard(ctx);
+  const link=/^\/customer_links(?:\/([1-9]\d*))?$/.exec(path);
+  if (link) return links(ctx,link[1]?positive(Number(link[1])):null);
+  const booking=/^\/reservations(?:\/([1-9]\d*))?$/.exec(path);
+  if (booking) return reservations(ctx,booking[1]?positive(Number(booking[1])):null);
   const work=/^\/(drafts|tasks)(?:\/([1-9]\d*))?$/.exec(path);
   if (work) return (work[1]==="drafts"?drafts:tasks)(ctx,work[2]?positive(Number(work[2])):null);
   if (/^\/summary\/(preview|save|apply)$/.test(path)) return drafts(ctx,null);
@@ -139,7 +145,7 @@ async function handle(req: Request, env: Env) {
 }
 
 function auditArea(path:string) {
-  for (const [prefix,area] of [["drafts","drafts"],["summary","drafts"],["tasks","tasks"],["counseling-items","counseling_items"],["channel-options","channel_options"],["feature-flags","feature_flags"],["lists","lists"],["reports","reports"],["csv","csv"],["photo-compare","images"]])
+  for (const [prefix,area] of [["reservations","reservations"],["customer_links","customer_links"],["drafts","drafts"],["summary","drafts"],["tasks","tasks"],["counseling-items","counseling_items"],["channel-options","channel_options"],["feature-flags","feature_flags"],["lists","lists"],["reports","reports"],["csv","csv"],["photo-compare","images"]])
     if (path===`/api/v1/${prefix}` || path.startsWith(`/api/v1/${prefix}/`)) return area;
   if (path.startsWith("/api/v1/agent-tokens")) return "agent_tokens";
   if (path.startsWith("/api/v1/agent/")) return "agent";
@@ -179,6 +185,12 @@ async function authorized(req: Request,env: Env,user: Staff,auth: Principal) {
 }
 
 export default {
+  async scheduled(_event:ScheduledController,env:Env) {
+    const db=env.DB;
+    const sql=(query:string,...args:unknown[])=>db.prepare(query).bind(...args);
+    await sql(eraseExpired).run();
+    await cleanup({db,sql});
+  },
   async fetch(req: Request, env: Env) {
     let res;
     try { res = await handle(req,env); }

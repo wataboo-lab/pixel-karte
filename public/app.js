@@ -492,7 +492,14 @@ async function show(id, n = 1) {
   detail.append(status);
   const dl = el("dl");
   for (const [key,label] of customerFields.slice(1)) if (!key.startsWith("allergy") && !["ng_note","preference","feature"].includes(key)) dl.append(el("dt",label),el("dd",c[key] || "—"));
-  detail.append(dl,row(el("h2","来店履歴"),button("＋ 来店登録",()=>edit({},id),"primary")));
+  detail.append(dl);
+  if (work && (featureFlags.reservations || featureFlags.customer_links)) {
+    const extra=el("div","","work");
+    detail.append(extra);
+    await work.customerWork(extra,id);
+    if (generation!==current) return;
+  }
+  detail.append(row(el("h2","来店履歴"),button("＋ 来店登録",()=>edit({},id),"primary")));
   if (work && featureFlags.summary) detail.append(work.pasteButton(id));
   const refresh=async()=>{
     if (selected===id) await show(id,n);
@@ -524,7 +531,7 @@ async function show(id, n = 1) {
   if (n > 1 || history.more) detail.append(pager(n,history.more,p=>show(id,p)));
   if (matchMedia("(max-width:760px)").matches) detail.scrollIntoView();
 }
-const format = value => new Date(value).toLocaleString("ja-JP",{dateStyle:"medium",timeStyle:"short"});
+const format = value => new Date(value).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo",dateStyle:"medium",timeStyle:"short"});
 const memo = ["memo","メモ",5000,"textarea"];
 const allergies = {unknown:"未確認",none:"なし",has:"あり"};
 const customerFields = [["name","氏名",100],["kana","フリガナ",100],
@@ -592,7 +599,7 @@ function optionsFor(input, kind, title, items) {
   render();
   return box;
 }
-function edit(record, parent) {
+function edit(record, parent, booking, reload) {
   $("dialog h2").textContent = (parent ? "来店記録" : "顧客情報") + (record.id ? "の編集" : "の登録");
   $("dialog p").textContent = "";
   $("#fields").replaceChildren();
@@ -625,7 +632,7 @@ function edit(record, parent) {
     input.name = key;
     input.required = required;
     if (max) input.maxLength = max;
-    input.value = key.startsWith("cv_") ? record.counseling_values?.[key.slice(3)] ?? "" : record[key] ?? (key === "allergy" ? "unknown" : key === "staff_id" && !record.id ? actor : "");
+    input.value = key.startsWith("cv_") ? record.counseling_values?.[key.slice(3)] ?? "" : record[key] ?? (key === "allergy" ? "unknown" : key === "staff_id" && !record.id && !booking ? actor : "");
     if (type === "number") { input.min = 0; input.step = 1; input.inputMode = "numeric"; }
     if (key === "courses" || key === "retail_items") {
       const course = key === "courses";
@@ -634,14 +641,14 @@ function edit(record, parent) {
       groups.push({input,kind:course ? "course":"retail",label,wrapper});
     }
     if (key === "visited_at") {
-      const d = record.id ? new Date(record[key]) : new Date();
-      originalMinute = input.value = new Date(+d - d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+      const d = record.id || booking ? new Date(record[key]) : new Date();
+      originalMinute = input.value = new Date(+d + (booking ? 32400000 : -d.getTimezoneOffset()*60000)).toISOString().slice(0,16);
     }
     wrapper.append(input);
     $("#fields").append(wrapper);
   }
   if (parent) {
-    if (!record.id && work && featureFlags.summary) $("#fields").prepend(work.pasteButton(parent,inputs.visited_at));
+    if (!booking && !record.id && work && featureFlags.summary) $("#fields").prepend(work.pasteButton(parent,inputs.visited_at));
     if (!record.id) run(async()=>{
       const history=await api("/customers/"+parent+"/visits");
       if (history.items?.length && inputs.memo.isConnected) {
@@ -685,8 +692,9 @@ function edit(record, parent) {
       }
       for (const key of ["course_price","retail_price"]) data[key] = data[key] === "" ? null : Number(data[key]);
     }
-    if (parent) data.visited_at = record.id && originalMinute === data.visited_at
-      ? record.visited_at : new Date(data.visited_at).toISOString();
+    if (parent) data.visited_at = (record.id || booking) && originalMinute === data.visited_at
+      ? record.visited_at : new Date(data.visited_at+(booking?"+09:00":"")).toISOString();
+    if (booking) Object.assign(data,{reservation_id:booking.id,reservation_version:booking.version});
     const path = "/customers" + (parent ? "/"+parent+"/visits" : "");
     const save = $("dialog .primary");
     save.disabled = true;
@@ -699,6 +707,13 @@ function edit(record, parent) {
         kanaOnly = false;
         $("#search").reset();
         await list();
+      }
+      if (booking) {
+        await reload();
+        if (!parent) {
+          const next={...booking,customer_id:saved.id,version:booking.version+1};
+          edit({visited_at:next.starts_at,courses:next.courses,staff_id:next.staff_id},saved.id,next,reload);
+        }
       }
       await show(parent || saved.id);
     } finally { save.disabled = false; }
@@ -753,7 +768,7 @@ run(async () => {
     const {workScreens}=await import("./work.js");
     if (locked) return;
     work=workScreens({el,row,button,api,owner,actor,format,featureFlags,insightEntry,toggle,visitFields,lines,
-      settings:$("#ai-settings"),trackSettings,refresh:async()=>{await list(page);if(selected) await show(selected);}});
+      edit,optionsFor,visitStaff,settings:$("#ai-settings"),trackSettings,refresh:async()=>{await list(page);if(selected) await show(selected);}});
     await work.count();
   }
   insightScreens();
@@ -1043,7 +1058,7 @@ function optionSettings() {
     }
     if (changed) reset();
   });
-  for (const [key,label] of [["lists","リスト"],["reports","集計"],["csv","CSV書き出し・取り込み"],["photo_compare","写真比較"],["drafts","下書き・承認"],["summary","要約貼り付け"],["agent","エージェント投入"],["tasks","タスク"]]) {
+  for (const [key,label] of [["lists","リスト"],["reports","集計"],["csv","CSV書き出し・取り込み"],["photo_compare","写真比較"],["drafts","下書き・承認"],["summary","要約貼り付け"],["agent","エージェント投入"],["tasks","タスク"],["reservations","予約台帳"],["customer_links","顧客紐付け"]]) {
     const input=el("input");
     input.type="checkbox";
     input.setAttribute("role","switch");
@@ -1052,7 +1067,7 @@ function optionSettings() {
     wrapper.append(input);
     box.append(wrapper);
   }
-  box.append(el("small","保存後に画面を再読み込みします。オフにしても保存済みデータは保持されます。下書きオフ時はエージェント投入と下書き保存が停止し、要約は即反映のみ使えます。タスクオフ時はタスク下書きも停止します。"));
+  box.append(el("small","保存後に画面を再読み込みします。オフにしても保存済みデータは保持されます。下書きオフ時はエージェント投入と下書き保存が停止し、要約は即反映のみ使えます。タスク・予約台帳・顧客紐付けをオフにすると、それぞれの下書きも停止します。"));
   function reset() {
     for (const [key,input] of inputs) input.checked=!!featureFlags[key];
     if (changed) {

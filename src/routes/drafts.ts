@@ -1,3 +1,5 @@
+import { reservationDraft } from "./agent-reservations.ts";
+import { external, linkConflict } from "./links.ts";
 import { digest } from "../password.ts";
 import { audit, staffActor } from "../audit.ts";
 import { type Body, type Context, body, fail, field, json, positive } from "../http.ts";
@@ -22,11 +24,11 @@ export async function submission(sql:SQL,source:string,actor:number,input:Body,o
     value && typeof value==="object" && !Array.isArray(value)
       ?Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])):value));
   async function replay() {
-    const row=await sql(`SELECT id,payload_hash,status FROM drafts
+    const row=await sql(`SELECT id,payload_hash,status,reservation_id,subtype FROM drafts
       WHERE source=? AND coalesce(token_id,created_by)=? AND idempotency_key=?`,source,actor,key).first();
     if (!row) return null;
     if (row.payload_hash!==hash) fail(409,"同じ冪等キーに異なる内容が指定されています。");
-    return json(source==="agent"?{id:row.id}:{id:row.id,status:row.status});
+    return json(source==="agent"?{id:row.id,reservation_id:row.subtype==="receipt"?row.reservation_id ?? undefined:undefined}:{id:row.id,status:row.status});
   }
   return {key,hash,replay};
 }
@@ -44,8 +46,21 @@ function object(value:unknown):Body {
   if (!value || typeof value!=="object" || Array.isArray(value)) fail(400,"項目をオブジェクトで指定してください。");
   return value as Body;
 }
+export async function draftFeature(sql:SQL,kind:unknown) {
+  if (kind==="task") await requireFeature(sql,"tasks");
+  if (kind==="link") await requireFeature(sql,"customer_links");
+  if (kind==="reservation") await requireFeature(sql,"reservations");
+}
 export async function validate(sql:SQL,kind:unknown,input:unknown,previous?:Body,approver?:Context["user"]) {
   const data:Body={...previous,...object(input)};
+  if (kind==="reservation") return reservationDraft(sql,data,previous);
+  if (kind==="link") {
+    await draftFeature(sql,kind);
+    const evidence=field(data,"evidence",120,true);
+    if (Object.keys(data).some(k=>!["source_system","external_id","evidence"].includes(k)) || /[\r\n@＠]|(?:\d[ -]*){4}/.test(evidence.normalize("NFKC")))
+      fail(400,"根拠は個人情報を含めず短く入力してください。");
+    return {...external(data),evidence};
+  }
   const keys=kind==="visit"?visitKeys:kind==="note"?noteKeys:kind==="task"?["text","due_date"]:null;
   if (!keys || Object.keys(data).some(k=>k!=="review_fields" && !keys.includes(k))) fail(400,"種別または項目が不正です。");
   if (kind==="visit") {
@@ -94,7 +109,7 @@ export async function customerRow(sql:SQL,id:number|null) {
 }
 
 // Apply only after the conditional transition changed exactly one row in this batch.
-async function reflection(ctx:Context,kind:string,data:Body,c:number|null,source:string,duplicate:unknown) {
+async function reflection(ctx:Context,kind:string,data:Body,c:number|null,source:string,duplicate:unknown,row?:Body|null) {
   const {sql,user}=ctx;
   const customer=await customerRow(sql,c);
   if (kind!=="task" && !customer) fail(400,"対象顧客を選んでください。");
@@ -113,7 +128,13 @@ async function reflection(ctx:Context,kind:string,data:Body,c:number|null,source
       ${Object.keys(changes).map(k=>k+"=?")},version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND changes()=1`,
       ...Object.values(changes),c)};
   }
-  if (kind==="visit") {
+  if (kind==="reservation") {
+    fields={...data,courses:JSON.stringify(data.courses),name:"",phone:"",customer_id:c,source,token_id:row?.token_id,idempotency_key:row?.idempotency_key};
+    table="reservations";
+  } else if (kind==="link") {
+    fields={customer_id:c,...external(data),method:"approved",linked_by:user.id};
+    table="customer_links";
+  } else if (kind==="visit") {
     fields={customer_id:c,...visit(data)};
     if (duplicate!==true && await sql(`SELECT 1 FROM visible_visits WHERE customer_id=?
       AND date(visited_at,'+9 hours')=date(?,'+9 hours') LIMIT 1`,c,fields.visited_at).first())
@@ -135,7 +156,9 @@ export async function drafts(ctx:Context,id:number|null) {
   await cleanup(ctx);
   const row=id?await sql("SELECT * FROM drafts WHERE id=?",id).first():null;
   if (id && (!row || row.status==="expired" && user.role!=="owner")) fail(404,"下書きが見つかりません。");
-  if (row?.kind==="task") await requireFeature(sql,"tasks");
+  if (row?.subtype==="receipt") fail(404,"下書きが見つかりません。");
+  if (row?.subtype) row.kind=row.subtype;
+  await draftFeature(sql,row?.kind);
   if (method==="GET") {
     if (row) {
       await audit(db,actor,"read","drafts",{id}).run();
@@ -146,14 +169,16 @@ export async function drafts(ctx:Context,id:number|null) {
     const status=url.searchParams.get("status") ?? "pending";
     if (!["pending","approved","rejected",...(user.role==="owner"?["expired"]:[])].includes(status)) fail(403,"表示できません。");
     const offset=(positive(Number(url.searchParams.get("page") ?? 1))-1)*50;
-    const filter="(kind!='task' OR (SELECT enabled FROM feature_flags WHERE key='tasks')=1)";
+    const filter=`(kind!='task' OR (SELECT enabled FROM feature_flags WHERE key='tasks')=1)
+      AND (subtype IS NULL OR subtype='link' AND (SELECT enabled FROM feature_flags WHERE key='customer_links')=1
+        OR subtype='reservation' AND (SELECT enabled FROM feature_flags WHERE key='reservations')=1)`;
     if (url.searchParams.get("count")==="1") {
       const row=await sql(`SELECT count(*) n FROM drafts WHERE status='pending' AND ${filter}`).first();
       return json({pending:row?.n});
     }
     const [count,list]=await db.batch<Body>([
       sql(`SELECT count(*) n FROM drafts WHERE status='pending' AND ${filter}`),
-      sql(`SELECT d.id,d.kind,d.source,d.created_at,d.status,c.name FROM drafts d LEFT JOIN visible_customers c ON d.customer_id=c.id
+      sql(`SELECT d.id,coalesce(d.subtype,d.kind) kind,d.source,d.created_at,d.status,c.name FROM drafts d LEFT JOIN visible_customers c ON d.customer_id=c.id
         WHERE status=? AND ${filter} ORDER BY d.created_at DESC,d.id DESC LIMIT 51 OFFSET ?`,status,offset),
       audit(db,actor,"list","drafts")
     ]);
@@ -167,10 +192,12 @@ export async function drafts(ctx:Context,id:number|null) {
   const immediate=path==="/summary/apply";
   const kind=row?.kind ?? input.kind;
   if (typeof kind!=="string") fail(400,"種別を確認してください。");
+  if (kind==="reservation" && !row) fail(400,"予約は台帳で作成してください。");
   const source=String(row?.source ?? (paste?"summary":"manual"));
   const action=row?input.action:immediate?"approve":"create";
   if (row && row.status!=="pending") fail(409,"処理済みの下書きです。");
   if (typeof action!=="string" || (row && !["edit","reject","approve"].includes(action))) fail(400,"操作を確認してください。");
+  await draftFeature(sql,kind);
   const receipt=!row && input.idempotency_key!==undefined?await submission(sql,source,user.id,input,action):null;
   if (receipt) {
     if (kind==="task") await requireFeature(sql,"tasks");
@@ -188,6 +215,7 @@ export async function drafts(ctx:Context,id:number|null) {
   const approve=action==="approve";
   const c=customerId(input.customer_id===undefined?row?.customer_id:input.customer_id);
   if (row?.customer_id && row.customer_id!==c) fail(400,"確定済みの対象顧客は変更できません。");
+  if (kind==="link" && !c) fail(400,"対象顧客を選んでください。");
   const prev:Body|undefined=row?JSON.parse(String(row.content)):undefined;
   const raw=groups?.find(g=>g.kind===kind)?.content;
   if (paste && !raw) fail(400,"振り分け結果を再確認してください。");
@@ -199,18 +227,19 @@ export async function drafts(ctx:Context,id:number|null) {
   const data=await validate(sql,kind,submitted,prev,approve?user:undefined);
   const content=JSON.stringify(data);
   const original=JSON.stringify(raw ?? input.content ?? data);
-  const effect=approve?await reflection(ctx,kind,data,c,source,input.allow_duplicate):null;
+  const effect=approve?await reflection(ctx,kind,data,c,source,input.allow_duplicate,row):null;
   if (!approve) await customerRow(sql,c);
   const guard=`${visible} AND (? IS NULL OR EXISTS(SELECT 1 FROM customers WHERE id=? AND version=?))`;
   const args=[c,c,effect?.version ?? null,c,effect?.version ?? null];
   const status=approve?"approved":"pending";
   const reviewer=approve?user.id:null;
+  const subtype=kind==="link" || kind==="reservation"?kind:null;
   const mutation=row?sql(`UPDATE drafts SET customer_id=?,content=?,status=?,reviewed_by=?,
     resolved_at=CASE WHEN ? THEN CURRENT_TIMESTAMP END,version=version+1
     WHERE id=? AND version=? AND status='pending' AND ${guard} RETURNING id`,c,content,status,reviewer,+approve,id,version,...args)
-    :sql(`INSERT INTO drafts(customer_id,kind,source,created_by,original,content,status,reviewed_by,resolved_at,idempotency_key,payload_hash)
-      SELECT ?,?,?,?,?,?,?,?,CASE WHEN ? THEN CURRENT_TIMESTAMP END,?,? WHERE ${guard} ON CONFLICT DO NOTHING RETURNING id`,
-      c,kind,source,user.id,original,content,status,reviewer,+approve,receipt?.key ?? null,receipt?.hash ?? null,...args);
+    :sql(`INSERT INTO drafts(customer_id,kind,subtype,source,created_by,original,content,status,reviewed_by,resolved_at,idempotency_key,payload_hash)
+      SELECT ?,?,?,?,?,?,?,?,?,CASE WHEN ? THEN CURRENT_TIMESTAMP END,?,? WHERE ${guard} ON CONFLICT DO NOTHING RETURNING id`,
+      c,subtype?"note":kind,subtype,source,user.id,original,content,status,reviewer,+approve,receipt?.key ?? null,receipt?.hash ?? null,...args);
   const batch=[mutation];
   // Log the draft first so last_insert_rowid still names it for immediate approval.
   const log=(name:string)=>audit(db,actor,name,"drafts",{id,customer:c,insertedId:!id,onMiss:"skip"});
@@ -226,7 +255,14 @@ export async function drafts(ctx:Context,id:number|null) {
   }
   if (effect) batch.push(effect.write,audit(db,actor,effect.table==="customers"?"append":"create",effect.table,
     {customer:c,id:effect.table==="customers"?c:null,insertedId:effect.table!=="customers",onMiss:"skip"}));
-  const [result]=await db.batch<Body>(batch);
+  if (effect && kind==="reservation") batch.push(sql(`UPDATE drafts SET reservation_id=(
+    SELECT id FROM reservations WHERE source_system=? AND external_id=?) WHERE id=? AND changes()=1`,data.source_system,data.external_id,id));
+  let result;
+  try { [result]=await db.batch<Body>(batch); } catch (error) {
+    if (kind==="reservation" && String(error).includes("UNIQUE constraint failed")) fail(409,"同じ外部予約がすでにあります。");
+    if (kind==="link" && String(error).includes("UNIQUE constraint failed")) fail(409,linkConflict);
+    throw error;
+  }
   if (!result.results.length) {
     const existing=await receipt?.replay();
     if (existing) return existing;

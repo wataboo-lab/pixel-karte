@@ -11,6 +11,8 @@ export const recoveryTables = {
   feature_flags:{mode:"restore",since:9},
   drafts:{mode:"restore",sequence:true,since:11},
   tasks:{mode:"restore",sequence:true,since:11},
+  reservations:{mode:"restore",sequence:true,since:12},
+  customer_links:{mode:"restore",sequence:true,since:12},
   settings:{mode:"restore",count:true,since:6},
   store_identity:{mode:"restore"},
   deletion_jobs:{mode:"restore",sequence:true},

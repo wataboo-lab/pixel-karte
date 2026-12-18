@@ -1,3 +1,4 @@
+import { requireFeature } from "./features.ts";
 import { customerSummary, validateCounseling } from "./phase0b.ts";
 import { audit, staffActor } from "../audit.ts";
 import { withImages } from "../images.ts";
@@ -91,17 +92,29 @@ export async function customers(ctx: Context) {
   if (child) await validateCounseling(ctx,data,previous);
   const fields = child ? { customer_id: parent, ...visit(data,previous) } : customer(data,previous);
   const columns = Object.keys(fields);
+  const linked=data.reservation_id!==undefined;
+  if (linked) {
+    await requireFeature(sql,"reservations");
+    if (!create) fail(400,"登録時のみ予約を指定できます。");
+  }
+  const booking=linked?positive(data.reservation_id):null;
+  const guard=linked?` AND EXISTS(SELECT 1 FROM reservations WHERE id=? AND version=? AND customer_id IS ?
+    AND status='confirmed' AND visit_id IS NULL)`:"";
   const mutation = create
     ? sql(`INSERT INTO ${table}(${columns}) SELECT ${columns.map(()=>"?")}
-        ${child ? "WHERE EXISTS (SELECT 1 FROM visible_customers WHERE id=?)" : ""} RETURNING *`,
-        ...Object.values(fields),...(child ? [parent] : []))
+        WHERE 1 ${child ? "AND EXISTS (SELECT 1 FROM visible_customers WHERE id=?)" : ""}${guard} RETURNING *`,
+        ...Object.values(fields),...(child ? [parent] : []),...(linked?[booking,positive(data.reservation_version),parent]:[]))
     : sql(`UPDATE ${table} SET ${columns.map(c=>c+"=?")},version=version+1,updated_at=CURRENT_TIMESTAMP
         WHERE ${scope} AND version=? AND id IN (SELECT id FROM visible_${table} WHERE id=?) RETURNING *`,
         ...Object.values(fields),...ids,positive(data.version),id);
   // 同一トランザクション内で直前の変更件数・採番を記録する。
   const log = audit(db,staffActor(user.id),create ? "create" : "update",table,
     {id,insertedId:create,customer:child ? parent : null,onMiss:"conflict"});
-  const [result] = await db.batch<Body>([mutation,log]);
+  const batch=[mutation];
+  if (linked) batch.push(sql(`UPDATE reservations SET ${child?"visit_id=last_insert_rowid(),status='visited'":"customer_id=last_insert_rowid(),name='',phone=''"},version=version+1
+    WHERE id=? AND changes()=1`,booking));
+  batch.push(log);
+  const [result] = await db.batch<Body>(batch);
   if (!result.results.length) fail(409,"他のスタッフが更新または削除しました。再読み込みしてください。");
   return json(child ? readVisit(result.results[0]) : result.results[0], { status: create ? 201 : 200 });
 }

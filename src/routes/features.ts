@@ -4,7 +4,7 @@ export async function featureGuard(ctx: Context) {
   const key=ctx.path==='/lists' ? 'lists' : ctx.path==='/reports' ? 'reports' : ctx.path.startsWith('/csv/') ? 'csv' : ctx.path==='/photo-compare' ? 'photo_compare' : null;
   if (key) await requireFeature(ctx.sql,key);
   const area=ctx.path.split("/")[1];
-  if (["tasks","drafts","summary"].includes(area)) await requireFeature(ctx.sql,area);
+  if (["tasks","drafts","summary","reservations","customer_links"].includes(area)) await requireFeature(ctx.sql,area);
   if (ctx.path==="/summary/save") await requireFeature(ctx.sql,"drafts");
 }
 export async function features(ctx: Context) {

@@ -46,6 +46,10 @@ function ledger(db) {
     work[table]=db.prepare(table==="drafts"
       ? "SELECT id,content IS NULL erased,status,resolved_at FROM drafts"
       : "SELECT id,content IS NULL erased,completed_at FROM tasks").all();
+  if (has(db,"reservations")) {
+    work.reservations=db.prepare("SELECT id,erased,status FROM reservations").all();
+    work.customer_links=db.prepare("SELECT id FROM customer_links").all();
+  }
   return {work,store:stores[0].id,deleted,seq,options,images,removedStaff};
 }
 function verify(db) {
@@ -66,6 +70,10 @@ function verify(db) {
     db.prepare("SELECT counseling_values,staff_id,nomination,channel FROM visits LIMIT 0").all();
     check(!db.prepare("SELECT 1 FROM visits WHERE NOT json_valid(counseling_values) OR json_type(counseling_values)!='object'").get());
     check(db.prepare("SELECT count(*) n FROM counseling_items WHERE active=1").get().n<=10);
+  }
+  if (has(db,"reservations") || has(db,"customer_links")) {
+    check(has(db,"reservations") && has(db,"customer_links"));
+    db.prepare("SELECT subtype,reservation_id FROM drafts LIMIT 0").all();
   }
   if (has(db,"drafts") || has(db,"tasks")) {
     check(has(db,"drafts") && has(db,"tasks"));
@@ -127,6 +135,18 @@ function replay(db,current) {
       }
     }
   }
+  // Reapply unlink and expiry, including guests deleted after assignment.
+  for (const table of ["customer_links","reservations"]) if (old.work[table]) {
+    check(Array.isArray(current.work?.[table]));
+    const retained=new Map(current.work[table].map(r=>[r.id,r]));
+    const remove=db.prepare("DELETE FROM "+table+" WHERE id=?");
+    for (const row of old.work[table]) {
+      const latest=retained.get(row.id);
+      if (!latest) remove.run(row.id);
+      else if (latest.erased) db.prepare(`UPDATE reservations SET name='',phone='',memo='',courses='[]',
+        staff_id=NULL,reopen_reason=NULL,source_system=NULL,external_id=NULL,erased=1,status=? WHERE id=?`).run(latest.status,row.id);
+    }
+  }
   for (const {customer_id:c,visit_id:v} of current.deleted) {
     db.prepare("INSERT OR IGNORE INTO restored_deletions VALUES(?,?)").run(c,v);
     if (old.images) db.prepare(`DELETE FROM images WHERE visit_id IN
@@ -135,7 +155,7 @@ function replay(db,current) {
       db.prepare("DELETE FROM visits WHERE id=? AND customer_id=?").run(v,c);
       check(!db.prepare("SELECT 1 FROM visits WHERE id=?").get(v));
     } else {
-      for (const table of ["drafts","tasks"]) if (old.work[table])
+      for (const table of ["drafts","tasks","reservations","customer_links"]) if (old.work[table])
         db.prepare("DELETE FROM "+table+" WHERE customer_id=?").run(c);
       db.prepare("DELETE FROM visits WHERE customer_id=?").run(c);
       db.prepare("DELETE FROM customers WHERE id=?").run(c);
