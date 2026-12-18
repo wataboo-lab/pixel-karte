@@ -62,9 +62,27 @@ export async function webhook(req:Request,env:Env) {
   const name=typeof rawTag==="string"?[...rawTag.trim()].slice(0,100).join(""):"";
   if (tag && (!name || name.includes("\0"))) return empty(400);
   const group=!c?"prospect:"+await digest(friend):message?"inquiry:"+c:"tag:"+key;
-  const rawName=data.display_name ?? data.displayName ?? data.name ?? (data.profile as Body)?.display_name ?? (data.friend as Body)?.display_name ?? (data.friend as Body)?.name;
-  const displayName=typeof rawName==="string"?[...rawName.trim()].slice(0,50).join(""):"";
-  const payloadKeys=[...Object.keys(event),...Object.keys(data).map(k=>"data."+k)].slice(0,50);
+  // L Harness uses camelCase elsewhere (e.g. friendName in form answers), so
+  // accept the plausible spellings at the top level and one level down.
+  const nameOf=(v:unknown)=>typeof v==="string"&&v.trim()?v:undefined;
+  const nested=(o:Body|undefined)=>nameOf(o?.display_name) ?? nameOf(o?.displayName) ?? nameOf(o?.name);
+  const rawName=nameOf(data.display_name) ?? nameOf(data.displayName) ?? nameOf(data.friendName) ?? nameOf(data.friend_name)
+    ?? nameOf(data.userName) ?? nameOf(data.user_name) ?? nameOf(data.name)
+    ?? nested(data.profile as Body) ?? nested(data.friend as Body) ?? nested(data.user as Body) ?? nested(data.sender as Body)
+    ?? nameOf(event.friendName) ?? nameOf(event.displayName) ?? nested(event.profile as Body) ?? nested(event.friend as Body);
+  const displayName=rawName?[...rawName.trim()].slice(0,50).join(""):"";
+  // Key paths only (never values), nested so a name hiding one level down is visible.
+  const keyPaths=(o:unknown,prefix:string,depth:number,out:string[])=>{
+    if (!o || typeof o!=="object" || Array.isArray(o) || depth>3 || out.length>=80) return;
+    for (const k of Object.keys(o as Body)) {
+      if (out.length>=80) return;
+      const path=prefix?prefix+"."+k:k;
+      out.push(path);
+      keyPaths((o as Body)[k],path,depth+1,out);
+    }
+  };
+  const payloadKeys:string[]=[];
+  keyPaths(event,"",0,payloadKeys);
   const content=JSON.stringify(!c?{evidence:"LINE 見込み客",payload_keys:payloadKeys,...(displayName?{display_name:displayName}:{})}:message?{text:"LINE 問い合わせ対応"}:{memo:"LINE タグ変更："+name});
   const create=c?message || tag:!tag;
   if (c && message && !await sql("SELECT 1 FROM feature_flags WHERE key='tasks' AND enabled=1").first()) return empty(403);

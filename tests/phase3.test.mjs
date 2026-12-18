@@ -235,3 +235,18 @@ test("未紐付けのタグ通知は既存の見込み客にだけ添え、テ�
   assert.equal(one("SELECT count(*) n FROM drafts").n,1);
   assert.equal(one("SELECT count(*) n FROM audit_events WHERE actor_type='webhook'").n,3);
 });
+
+test("表示名はfriendNameや入れ子でも拾い、項目名は入れ子まで記録する",async t=>{
+  const {flag,rotate,hook,call,one,db}=fixture(t);
+  await flag("line",true);
+  const key=await rotate();
+  await hook(key,{event_type:"message.received",data:{friendId:"fake-friend",friendName:"架空花子",
+    message:{type:"text",text:"FAKE-BODY"},profile:{pictureUrl:"https://example.test/x.png"}}});
+  const d=await call("/drafts/1");
+  assert.equal(d.content.display_name,"架空花子");
+  assert.ok(d.content.payload_keys.includes("data.profile.pictureUrl"));
+  assert.ok(!JSON.stringify(db.prepare("SELECT * FROM drafts").all()).includes("FAKE-BODY"));
+  await hook(key,{event_type:"message.received",event_id:"nested",data:{friendId:"other-friend",
+    friend:{displayName:"架空次郎"},message:{type:"text",text:"FAKE-BODY"}}});
+  assert.equal(JSON.parse(one("SELECT content FROM drafts WHERE id=2").content).display_name,"架空次郎");
+});
