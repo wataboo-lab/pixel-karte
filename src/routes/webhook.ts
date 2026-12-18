@@ -34,14 +34,22 @@ export async function webhook(req:Request,env:Env) {
   let event:Body;
   try { event=JSON.parse(new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(bytes)); }
   catch {return empty(400);}
-  const type=event?.event_type ?? event?.event ?? event?.type;
-  if (type!=="friend_add" && type!=="message_received" && type!=="tag_change") return empty();
-  const data=(event.data ?? event) as Body;
+  const rawType=event?.event_type ?? event?.event ?? event?.type;
+  const aliases:Record<string,string>={"friend.added":"friend_add","friend_add":"friend_add","message.received":"message_received","message_received":"message_received","tag.changed":"tag_change","tag_change":"tag_change","friend.tagged":"tag_change","tag.added":"tag_change"};
+  const type=typeof rawType==="string"?aliases[rawType]:undefined;
+  const data=(event.data ?? event.payload ?? event) as Body;
+  if (!type) {
+    // Record unknown event types (name only) so format mismatches are visible.
+    const label=typeof rawType==="string"?rawType.slice(0,100):"unknown";
+    const key=await digest(JSON.stringify(["unknown",label,Date.now()]));
+    await sql("INSERT INTO webhook_events(event_key,event_type,friend_id,occurred_at,state) VALUES(?,?,?,datetime('now'),'ignored')",key,label,"").run();
+    return empty();
+  }
   const message=type==="message_received", tag=type==="tag_change";
   const format=data.message_type ?? (data.message as Body)?.type;
   if (message && format && format!=="text") return empty();
-  const friend=external({source_system:"l-harness",external_id:data.friend_id ?? event.friend_id}).external_id;
-  const when=event.occurred_at ?? event.timestamp ?? data.occurred_at;
+  const friend=external({source_system:"l-harness",external_id:data.friend_id ?? data.friendId ?? data.user_id ?? data.userId ?? data.line_user_id ?? event.friend_id ?? event.friendId}).external_id;
+  const when=event.occurred_at ?? event.timestamp ?? event.created_at ?? data.occurred_at ?? data.timestamp ?? data.created_at ?? new Date().toISOString();
   if (typeof when!=="string" && typeof when!=="number") return empty(400);
   const date=new Date(typeof when==="number" && when<1e12?when*1000:when);
   if (!Number.isFinite(+date)) return empty(400);
@@ -50,7 +58,8 @@ export async function webhook(req:Request,env:Env) {
   const key=await digest(JSON.stringify(id==null || id===""?[friend,type,at]:["id",id]));
   const lookup="SELECT customer_id FROM customer_links WHERE source_system='l-harness' AND external_id=?";
   const c=(await sql(lookup,friend).first())?.customer_id ?? null;
-  const name=typeof data.tag_name==="string"?[...data.tag_name.trim()].slice(0,100).join(""):"";
+  const rawTag=data.tag_name ?? data.tagName ?? (data.tag as Body)?.name ?? data.tag;
+  const name=typeof rawTag==="string"?[...rawTag.trim()].slice(0,100).join(""):"";
   if (tag && (!name || name.includes("\0"))) return empty(400);
   const group=!c?"prospect:"+await digest(friend):message?"inquiry:"+c:"tag:"+key;
   const content=JSON.stringify(!c?{evidence:"LINE 見込み客"}:message?{text:"LINE 問い合わせ対応"}:{memo:"LINE タグ変更："+name});
