@@ -50,6 +50,10 @@ function ledger(db) {
     work.reservations=db.prepare("SELECT id,erased,status FROM reservations").all();
     work.customer_links=db.prepare("SELECT id FROM customer_links").all();
   }
+  if (has(db,"followups")) {
+    work.followups=db.prepare("SELECT id,claimed_at,sent_at FROM followups").all();
+    work.events=db.prepare("SELECT event_key FROM webhook_events").all().map(r=>r.event_key);
+  }
   return {work,store:stores[0].id,deleted,seq,options,images,removedStaff};
 }
 function verify(db) {
@@ -70,6 +74,10 @@ function verify(db) {
     db.prepare("SELECT counseling_values,staff_id,nomination,channel FROM visits LIMIT 0").all();
     check(!db.prepare("SELECT 1 FROM visits WHERE NOT json_valid(counseling_values) OR json_type(counseling_values)!='object'").get());
     check(db.prepare("SELECT count(*) n FROM counseling_items WHERE active=1").get().n<=10);
+  }
+  if (tables.some(([name,p])=>p.since===13 && has(db,name))) {
+    for (const [name,p] of tables) if (p.since===13) check(has(db,name));
+    db.prepare("SELECT line_group,line_at FROM drafts LIMIT 0").all();
   }
   if (has(db,"reservations") || has(db,"customer_links")) {
     check(has(db,"reservations") && has(db,"customer_links"));
@@ -98,6 +106,19 @@ function replay(db,current) {
     if (mode==="discard") db.exec("DELETE FROM "+name);
     else if (mode==="revoke") db.exec(`UPDATE ${name} SET revoked_at=CURRENT_TIMESTAMP WHERE revoked_at IS NULL`);
     else check(false);
+  }
+  if (old.work.followups) {
+    check(current.work.followups && current.work.events);
+    const latest=new Map(current.work.followups.map(r=>[r.id,r]));
+    for (const {id} of old.work.followups) {
+      const row=latest.get(id);
+      if (!row) db.prepare("DELETE FROM followups WHERE id=?").run(id);
+      else if (row.claimed_at) db.prepare("UPDATE followups SET claimed_at=?,sent_at=? WHERE id=?").run(row.claimed_at,row.sent_at,id);
+    }
+    const events=new Set(current.work.events);
+    for (const key of old.work.events) if (!events.has(key))
+      db.prepare("DELETE FROM webhook_events WHERE event_key=?").run(key);
+    db.exec("UPDATE feature_flags SET enabled=0 WHERE key IN ('line','followup')");
   }
   const removedStaff=new Set(current.removedStaff ?? []);
   check(old.removedStaff.every(id=>removedStaff.has(id)));

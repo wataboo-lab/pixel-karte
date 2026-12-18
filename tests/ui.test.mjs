@@ -302,7 +302,7 @@ async function settingsTab(confirm,write) {
   const result=await tab([],async(path,options)=>{
     if (options.method!=="GET" && !path.includes("/search")) return write(path,options);
     if (path.endsWith("/me")) return Response.json({id:1,role:"owner",shop_name:"架空店"});
-    if (path.endsWith("/version")) return Response.json({app_version:"0.4.0",schema_version:12});
+    if (path.endsWith("/version")) return Response.json({app_version:"0.5.0",schema_version:13});
     if (path.endsWith("/staff") || path.endsWith("/deletions")) return Response.json([]);
     if (path.endsWith("/feature-flags")) return Response.json({flags:{lists:true,drafts:false}});
     if (path.endsWith("/counseling-items") || path.endsWith("/channel-options"))
@@ -316,13 +316,13 @@ async function settingsTab(confirm,write) {
   return {...result,tabs,select:id=>tabs.find(t=>t["aria-controls"]===id).onclick()};
 }
 
-test("設定は6画面を切り替え、未保存の店名は移動をキャンセルすると残り、破棄すると戻る",async()=>{
+test("設定は7画面を切り替え、未保存の店名は移動をキャンセルすると残り、破棄すると戻る",async()=>{
   let discard=false;
   const {get,tabs,events,select}=await settingsTab(()=>discard);
   await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(tabs.map(t=>t["aria-controls"]),["shop-settings","members","counseling","channels","ai-settings","options"]);
+  assert.deepEqual(tabs.map(t=>t["aria-controls"]),["shop-settings","members","counseling","channels","ai-settings","line-settings","options"]);
   assert.equal(tabs[0]["aria-current"],"true");
-  assert.match(get("#version-status").textContent,/接続中.*アプリ 0.4.0.*スキーマ 12/s);
+  assert.match(get("#version-status").textContent,/接続中.*アプリ 0.5.0.*スキーマ 13/s);
   const input=get("#shop-settings input");
   input.value="架空店🌸";
   input.oninput();
@@ -387,7 +387,7 @@ test("来店経路は削除・追加を保存まで保留し、オプション�
   select("options");
   const options=get("#options").children;
   const switches=options.slice(2,-1).map(label=>label.children[0]);
-  assert.equal(switches.length,10);
+  assert.equal(switches.length,12);
   assert.ok(switches.every(input=>input.role==="switch"));
   switches[0].checked=false;
   await options[0].children[1].onclick();
@@ -413,4 +413,19 @@ test("業務の先頭に今日の予約件数、仮予約の赤丸はメニュ�
     await context.verify();
     for (const node of [entries[0],get("#menu-toggle")]) assert.equal(node.dataset.pending,String(!!value));
   }
+});
+
+test("LINE連携の設定に接続・未処理・今月の通数と無料枠の注意を表示する",async()=>{
+  const {get,context,select}=await settingsTab(()=>true);
+  context.fetch=async path=>{
+    assert.equal(path,"/api/v1/line");
+    return Response.json({connected:true,issued:true,pending:3,last_received:"2026-12-01 01:00:00",sent:175,unsent:5,
+      mapping:{question:"key_1"},care:{},templates:{thanks:"架空のお礼",reminder:"架空の案内"}});
+  };
+  select("line-settings");
+  await new Promise(resolve=>setImmediate(resolve));
+  const strings=n=>[n.textContent,...n.children.flatMap(strings)];
+  const text=strings(get("#line-settings")).join(" ");
+  assert.equal(get("#error").textContent,"");
+  assert.match(text,/接続中.*署名鍵を交換.*未処理の通知　3件.*今月の送信済み　175件.*承認済み未送信　5件.*無料枠（月200通）/s);
 });

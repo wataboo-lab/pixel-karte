@@ -520,3 +520,18 @@ dialog.work .work-error { position: sticky; top: 0; background: white; padding-b
   .ai-template .row, .token-box .row { align-items: center }
   #staff-admin .copy { font-size: 14px }
 }
+
+#line-settings { overflow-wrap: anywhere }
+#line-settings h3 { margin: 1.5em 0 .5em; padding-top: 1em; border-top: 1px solid var(--line) }
+#line-settings :is(label,small,p) { display: block; margin-block: .8em }
+#line-settings textarea { min-height: 7em }
+.line-pair { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: .6em; margin-bottom: .7em }
+.line-pair > * { min-width: 0; max-width: 100% }
+#line-settings button, .followup-button { min-height: 44px }
+@media (max-width: 600px) {
+  .line-pair { grid-template-columns: minmax(0,1fr) auto }
+  .line-pair input { grid-column: 1 / -1 }
+}
+.visit-notes .followup-button { display: block; border-color: var(--line); margin-block: 8px; max-width: 100% }
+.token-fields:has(label:nth-of-type(3)) { grid-template-columns: repeat(auto-fit,minmax(min(100%,190px),1fr)) }
+#line-settings .line-pair { align-items: center }

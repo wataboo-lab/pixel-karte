@@ -1,3 +1,6 @@
+import { followups } from "./routes/followups.ts";
+import { lineSettings } from "./routes/line.ts";
+import { webhook, expireEvents } from "./routes/webhook.ts";
 import { links } from "./routes/links.ts";
 import { reservations, eraseExpired } from "./routes/reservations.ts";
 import { cleanup, drafts } from "./routes/drafts.ts";
@@ -20,7 +23,7 @@ import { settings, shopName, statusApi } from "./routes/settings.ts";
 import { staff } from "./routes/staff.ts";
 import { loginPage, resetPage } from "./login-page.ts";
 
-async function api(req: Request, db: D1Database, user: Staff, auth: Principal, bucket?: R2Bucket) {
+async function api(req: Request, db: D1Database, user: Staff, auth: Principal, bucket?: R2Bucket, master?:string) {
   const url = new URL(req.url);
   const path = url.pathname.slice("/api/v1".length);
   const method = req.method;
@@ -30,6 +33,8 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
   const ctx = {req,db,user,auth,bucket,url,path,method,sql};
   if (path==="/feature-flags") return features(ctx);
   await featureGuard(ctx);
+  if (path==="/followups") return followups(ctx);
+  if (path==="/line" || path==="/line/key") return lineSettings(ctx,master);
   const link=/^\/customer_links(?:\/([1-9]\d*))?$/.exec(path);
   if (link) return links(ctx,link[1]?positive(Number(link[1])):null);
   const booking=/^\/reservations(?:\/([1-9]\d*))?$/.exec(path);
@@ -90,6 +95,7 @@ async function ownerReset(req:Request, env:Env) {
 
 async function handle(req: Request, env: Env) {
   const url = new URL(req.url), path = url.pathname;
+  if (path==="/api/v1/webhooks/l-harness") return webhook(req,env);
   if (path.startsWith("/api/v1/agent/")) return agentEntry(req,env.DB);
   if ((path.startsWith("/api/") || path==="/owner-reset") && req.method!=="GET" &&
       (req.headers.get("Origin")!==url.origin || req.headers.get("X-Karte")!=="1"))
@@ -145,6 +151,8 @@ async function handle(req: Request, env: Env) {
 }
 
 function auditArea(path:string) {
+  if (path==="/api/v1/followups") return "followups";
+  if (path.startsWith("/api/v1/line")) return "line_settings";
   for (const [prefix,area] of [["reservations","reservations"],["customer_links","customer_links"],["drafts","drafts"],["summary","drafts"],["tasks","tasks"],["counseling-items","counseling_items"],["channel-options","channel_options"],["feature-flags","feature_flags"],["lists","lists"],["reports","reports"],["csv","csv"],["photo-compare","images"]])
     if (path===`/api/v1/${prefix}` || path.startsWith(`/api/v1/${prefix}/`)) return area;
   if (path.startsWith("/api/v1/agent-tokens")) return "agent_tokens";
@@ -162,7 +170,7 @@ function auditArea(path:string) {
 async function authorized(req: Request,env: Env,user: Staff,auth: Principal) {
   const path = new URL(req.url).pathname;
   if (path.startsWith("/api/v1/")) {
-    try { return await api(req,env.DB,user,auth,env.IMAGES); }
+    try { return await api(req,env.DB,user,auth,env.IMAGES,env.LINE_WEBHOOK_MASTER); }
     catch (e) {
       const status = e instanceof Response ? e.status : 500;
       if (status !== 409) {
@@ -189,6 +197,7 @@ export default {
     const db=env.DB;
     const sql=(query:string,...args:unknown[])=>db.prepare(query).bind(...args);
     await sql(eraseExpired).run();
+    await expireEvents(db);
     await cleanup({db,sql});
   },
   async fetch(req: Request, env: Env) {
