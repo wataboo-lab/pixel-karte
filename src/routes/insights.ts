@@ -6,7 +6,7 @@ const day=(value: string)=>Date.parse(value+'T00:00:00Z')/86400000;
 export async function lists(ctx: Context) {
   if (ctx.method!=='GET') fail(405,'GETを使用してください。');
   const days=Number(ctx.url.searchParams.get('days') ?? 90);
-  if (!Number.isInteger(days) || days<1 || days>36500) fail(400,'休眠日数が不正です。');
+  if (!Number.isInteger(days) || days<1 || days>36500) fail(400,'ご無沙汰日数が不正です。');
   const today=jstDate(new Date().toISOString());
   const rows=(await ctx.sql(`SELECT c.*,(SELECT count(*) FROM visible_visits WHERE customer_id=c.id) visit_count,
     (SELECT min(visited_at) FROM visible_visits WHERE customer_id=c.id) first_visit,

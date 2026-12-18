@@ -16,6 +16,11 @@ export const visible="(? IS NULL OR EXISTS(SELECT 1 FROM visible_customers WHERE
 export async function tasks({method,req,sql,user,db,url}:Context,id:number|null) {
   const actor=staffActor(user.id);
   if (!id && method==="GET") {
+    if (url.searchParams.get("count")==="1") {
+      const row=await sql(`SELECT 1 FROM tasks t WHERE completed_at IS NULL
+        AND (t.customer_id IS NULL OR EXISTS(SELECT 1 FROM visible_customers WHERE id=t.customer_id)) LIMIT 1`).first();
+      return json({pending:!!row});
+    }
     const done=url.searchParams.get("done")==="1";
     const [,list]=await db.batch([
       sql("UPDATE tasks SET content=NULL,due_date=NULL WHERE content IS NOT NULL AND completed_at<=datetime('now','-1 year')"),

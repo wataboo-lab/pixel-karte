@@ -78,7 +78,7 @@ test('JSTの休眠・誕生月・平均間隔、来店0回・削除待ち除外'
   let r=await call('/lists');assert.deepEqual(r.dormant.map(c=>c.id),[1]);assert.deepEqual(r.overdue.map(c=>c.id),[1]);assert.equal(r.birthday.length,2);
   assert.equal(r.dormant[0].average_interval,20);
   assert.equal((await call('/lists?days=91')).dormant.length,0);
-  await call('/lists?days=0','GET',undefined,400);
+  assert.equal((await call('/lists?days=0','GET',undefined,400)).error,'ご無沙汰日数が不正です。');
   db.exec('INSERT INTO deletion_jobs(actor_id,customer_id,affected) VALUES(1,1,3)');
   r=await call('/lists');assert.equal(r.dormant.length,0);assert.deepEqual(r.birthday.map(c=>c.id),[2]);
 });
