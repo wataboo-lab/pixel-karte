@@ -5,7 +5,7 @@ const noteFields=[["feature","特徴"],["preference","好み"],["ng_note","NG"],
 const stamp=s=>s?new Date(s.replace(" ","T")+"Z").toLocaleString("ja-JP"):"—";
 const local=d=>new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
 
-export function workScreens({el,row,button,api,owner,actor,format,featureFlags:flags,insightEntry,toggle,visitFields,lines,settings,refresh}) {
+export function workScreens({el,row,button,api,owner,actor,format,featureFlags:flags,insightEntry,toggle,visitFields,lines,settings,trackSettings,refresh}) {
   let secret;
   const modal=el("dialog","","work"),error=el("p","","work-error"),body=el("div");
   error.setAttribute("role","alert");
@@ -281,30 +281,41 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     });
   }
   if (flags.summary) {
-    const template=el("section");
-    template.append(el("h2","外部AIへの指示文"));
-    const copy=input(template,"指示文テンプレート","会話に出ていないアレルギー・薬剤名・配合・金額を作らない。不確かなら [要確認] を付ける。見出し形式で出す。例：各項目を改行し、【悩み】【希望】【提案】【次回提案】【メモ】【コース】【コース料金】【物販】【物販料金】【頼まれもの】【特徴】【好み】【NG】のうち該当するものだけを書く。料金は明示された円単位の整数のみ。");
+    const template=el("div","","ai-template");
+    const heading=row(el("h3","外部AIへの指示文"));
+    template.append(heading);
+    const copy=input(template,"","会話に出ていないアレルギー・薬剤名・配合・金額を作らない。不確かなら [要確認] を付ける。見出し形式で出す。例：各項目を改行し、【悩み】【希望】【提案】【次回提案】【メモ】【コース】【コース料金】【物販】【物販料金】【頼まれもの】【特徴】【好み】【NG】のうち該当するものだけを書く。料金は明示された円単位の整数のみ。");
+    copy.setAttribute("aria-label","指示文テンプレート");
     copy.readOnly=true;copy.rows=5;
     const notice=el("small");
-    template.append(button("指示文をコピー",async()=>{await navigator.clipboard.writeText(copy.value);notice.textContent="コピーしました。";}),notice);
+    heading.append(button("指示文をコピー",async()=>{await navigator.clipboard.writeText(copy.value);notice.textContent="コピーしました。";},"copy"));
+    template.append(notice);
     if (owner) settings.append(template);
     else insightEntry("指示文",panel=>panel.append(template),document.querySelector(".account"));
   }
   function hideSecret() {if (secret) close();}
   if (owner) {
-    const box=el("section","","work"),tokens=el("div");
-    box.append(el("h2","エージェント用トークン"));
-    const name=input(box,"用途名","","text");
-    const days=input(box,"有効期限","30","select",[["30","30日"],["90","90日"],["","無期限"]]);
+    const box=el("div","","work token-box"),tokens=el("div"),fields=el("div","","token-fields");
+    box.append(row(el("h3","エージェント用トークン"),action("一覧・失効 →",load,"plain")),fields,tokens);
+    const name=input(fields,"用途名","","text");
+    const days=input(fields,"有効期限","30","select",[["30","30日"],["90","90日"],["","無期限"]]);
+    trackSettings(settings,()=>!!name.value || days.value!=="30",()=>{name.value=""; days.value="30";});
     async function load() {
       const {items}=await api("/agent-tokens");
       tokens.replaceChildren();
+      if (!items.length) tokens.append(el("p","発行済みのトークンはありません。"));
       for(const t of items) tokens.append(row(el("small",t.name+" #"+t.id+"　"+(t.scope?"":"権限なし・再発行が必要　")+
         "期限 "+(t.expires_at?stamp(t.expires_at):"なし")+"　最終使用 "+stamp(t.last_used_at)),
         action("失効",async()=>{if (confirm("このトークンを失効しますか？")) {await api("/agent-tokens/"+t.id,"DELETE");await load();}})));
     }
-    box.append(row(action("発行",async()=>{
-      const result=await api("/agent-tokens","POST",{name:name.value,expires_days:Number(days.value)||null});
+    fields.append(action("トークンを発行",async()=>{
+      let result;
+      settings.inert=true;
+      try {
+        result=await api("/agent-tokens","POST",{name:name.value,expires_days:Number(days.value)||null});
+      } finally { settings.inert=false; }
+      name.value="";
+      days.value="30";
       if (document.hidden) {
         await load();
         tokens.prepend(el("p","発行中に画面が非表示になりました。発行した #"+result.id+" を失効して再発行してください。"));
@@ -315,9 +326,8 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
       secret.readOnly=true;
       panel.append(button("コピー",()=>navigator.clipboard.writeText(secret.value)));
       open(panel);
-      name.value="";
       await load();
-    }),action("一覧・失効",load)),tokens);
+    },"primary"));
     settings.append(box);
   }
   return {modal,error,count,close,pasteButton,hideSecret};

@@ -184,52 +184,110 @@ function credentials(member,refresh,idOnly=false) {
   box.showModal();
 }
 
+let leaveSettings = () => true;
+let savingSettings = false;
+const settingsPages = new Map();
+function trackSettings(box, dirty, reset) {
+  settingsPages.set(box,{dirty,reset});
+}
+function countShopName() {
+  $("#shop-length").textContent = [...($("#shop-settings input").value || "")].length+" / 50";
+}
 function showShopName(name = "") {
   const title = $("#shop-name");
   const input = $("#shop-settings input");
   if (owner && input.value === title.textContent) input.value = name;
   title.textContent = name;
+  countShopName();
 }
 
 function staffAdmin() {
   const input = $("#shop-settings input"), status = $("#shop-settings [role=status]");
-  input.oninput = () => { status.textContent = ""; };
+  input.oninput = () => { countShopName(); status.textContent = ""; };
+  function resetShop() {
+    input.value = $("#shop-name").textContent;
+    status.textContent = "";
+    countShopName();
+  }
+  trackSettings($("#shop-settings"),()=>input.value!==$("#shop-name").textContent,resetShop);
   $("#shop-settings").onsubmit = run(async()=>{
     status.textContent = "";
     const shop_name = input.value.trim();
     if ([...shop_name].length > 50) throw Error("店名・ブランド名は50文字以内で入力してください。");
     const save = $("#shop-settings button");
-    save.disabled = input.disabled = true;
+    savingSettings = save.disabled = input.disabled = true;
     try {
       const result = await api("/settings","POST",{shop_name});
       showShopName(result.shop_name);
       input.value = result.shop_name;
+      countShopName();
       status.textContent = "保存しました。";
-    } finally { save.disabled = input.disabled = false; }
+    } finally { savingSettings = save.disabled = input.disabled = false; }
   });
   const panel = $("#staff-admin"), form = $("#invite"), roster = $("#staff-list");
   const notice = $("#invite p");
   const roleInput = $("#invite select"), emailInput = $("#invite input[name=email]");
   roleInput.onchange = () => { emailInput.required = roleInput.value==="owner"; };
   form.onreset = () => { emailInput.required = false; };
+  const add = $("#add-staff");
+  function showInvite(open) {
+    form.hidden = !open;
+    add.setAttribute("aria-expanded",String(open));
+    add.textContent = open ? "追加を閉じる" : "＋ スタッフを追加";
+  }
+  add.onclick = () => showInvite(form.hidden);
+  trackSettings($("#members"),()=>Array.from(form.elements).some(field=>
+    field.name && field.value!==(field.name==="role" ? "staff" : "")),()=>{
+    form.reset();
+    showInvite(false);
+    notice.textContent="";
+  });
+  const tabs = $("#settings-nav").children;
+  let current = $("#shop-settings");
+  function dirty() { return settingsPages.get(current)?.dirty(); }
+  function discard() {
+    if (savingSettings || current.inert || (dirty() && !confirm("未保存の変更を破棄して移動しますか？"))) return false;
+    settingsPages.get(current)?.reset();
+    $("#error").textContent="";
+    return true;
+  }
+  function selectPage(next) {
+    current.hidden=true;
+    current=next;
+    current.hidden=false;
+    for (const tab of tabs) tab.setAttribute("aria-current",String(tab.getAttribute("aria-controls")===current.id));
+    window.scrollTo(0,0);
+  }
+  for (const tab of tabs) tab.onclick=()=>{
+    const next=$("#"+tab.getAttribute("aria-controls"));
+    if (next!==current && discard()) selectPage(next);
+  };
+  window.addEventListener("beforeunload",event=>{
+    if (!locked && !panel.hidden && (savingSettings || current.inert || dirty())) {
+      event.preventDefault();
+      event.returnValue=true;
+    }
+  });
   // Optional status must not trigger the session lock on a network error.
   async function showVersion() {
     const label = $("#version-status");
-    label.textContent = "接続確認中…";
+    label.textContent = "";
     try {
       const response = await fetch("/api/v1/version",{method:"GET",redirect:"error",cache:"no-store"});
       if (!response.ok) throw Error();
       const {app_version,schema_version} = await response.json();
       if (typeof app_version!=="string" || !Number.isInteger(schema_version)) throw Error();
-      label.textContent = "接続中　アプリ "+app_version+"　スキーマ "+schema_version;
+      label.textContent = "接続中\nアプリ "+app_version+"　スキーマ "+schema_version;
     } catch {
-      label.textContent = "接続状態・版を確認できませんでした。";
+      label.textContent = "";
     }
   }
   const entry = button("設定",async()=>{
-    await refresh();
-    input.value = $("#shop-name").textContent;
-    status.textContent = "";
+    if (panel.hidden===false || entry.disabled) return;
+    entry.disabled=true;
+    try { await refresh(); } finally { entry.disabled=false; }
+    resetShop();
+    selectPage($("#shop-settings"));
     notice.textContent = "";
     for (const screen of insightPanels) screen.hidden=true;
     $("main").hidden = $("#pending").hidden = true;
@@ -245,13 +303,16 @@ function staffAdmin() {
     catch { loginUrl.select(); document.execCommand("copy"); }
     $("#copy-status").textContent = "コピーしました。";
   };
-  $("#staff-back").onclick = () => {
+  leaveSettings = () => {
+    if (panel.hidden) return true;
+    if (!discard()) return false;
     panel.hidden = true;
     $("main").hidden = $("#pending").hidden = entry.hidden = false;
     roster.replaceChildren();
-    form.reset();
     window.scrollTo(0,0);
+    return true;
   };
+  $("#staff-back").onclick = leaveSettings;
   async function refresh() {
     const members = await api("/staff");
     roster.replaceChildren(...members.map(member=>{
@@ -259,12 +320,40 @@ function staffAdmin() {
       const card = el("div","","staff-member");
       const name = el("b",display_name + (id===actor ? "（自分）" : ""));
       const state = !active ? "無効" : "有効";
-      card.append(row(name,el("small",role==="owner" ? "オーナー" : "スタッフ"),
-        el("span",state,"staff-state")),el("small","ID　"+(member.login_id || "未設定")+(email ? "　"+email : "")));
+      const line=el("div","","member-grid");
+      function editSelf() {
+        if (savingSettings) return;
+        if (settingsPages.get($("#members")).dirty()) {
+          if (!confirm("スタッフ追加の入力を破棄して本人のログイン情報を変更しますか？")) return;
+          settingsPages.get($("#members")).reset();
+        }
+        credentials(member,refresh);
+      }
+      const edit=button("編集",async()=>{
+        if (id===actor) return editSelf();
+        if (role==="owner" && !email) throw Error("先に「…」からメールを登録してください。");
+        const next=prompt("スタッフの名前を編集",display_name)?.trim();
+        if (!next || next===display_name) return;
+        await api("/staff","POST",{id,display_name:next,role,active,...(email ? {email} : {})});
+        await refresh();
+      },"edit-member");
+      const more=button("…",()=>{
+        controls.hidden=!controls.hidden;
+        more.setAttribute("aria-expanded",String(!controls.hidden));
+      },"plain");
+      more.setAttribute("aria-label",display_name+"のその他の操作");
+      more.setAttribute("aria-expanded","false");
+      line.append(name,el("span",member.login_id || "未設定"),el("span",role==="owner" ? "オーナー" : "スタッフ"),
+        el("span",state,"staff-state"),edit,more);
+      card.append(line);
       if (role==="owner" && !email)
         card.append(el("p","メール未登録のため、パスワードを自分で再設定できません。別のオーナーに登録を依頼してください。","error"));
+      const controls=row();
+      controls.hidden=true;
+      if (email) controls.append(el("small",email));
+      card.append(controls);
       if (id===actor) {
-        card.append(row(button(member.login_id ? "ID・パスワード変更" : "ID・パスワード設定",()=>credentials(member))));
+        controls.append(button(member.login_id ? "ID・パスワード変更" : "ID・パスワード設定",editSelf));
         return card;
       }
       function control(label,action,detail="") {
@@ -274,7 +363,7 @@ function staffAdmin() {
           await refresh();
         });
       }
-      const controls = row(active ? control("無効化","disable") : control("再有効化","enable"),
+      controls.append(active ? control("無効化","disable") : control("再有効化","enable"),
         role==="owner" ? control("スタッフに変更","demote") : control("オーナーに変更","promote","\n設定変更と削除が可能になります。"));
       controls.prepend(button(member.login_id ? "パスワード再設定" : "ID・パスワード設定",()=>credentials(member,refresh)));
       if (!email) controls.append(button("メール登録",async()=>{
@@ -291,7 +380,6 @@ function staffAdmin() {
         await api("/staff","POST",{id,action:"delete"});
         await refresh();
       },"danger"));
-      card.append(controls);
       return card;
     }));
   }
@@ -299,7 +387,7 @@ function staffAdmin() {
     const data = Object.fromEntries(new FormData(form));
     if (data.role==="owner" && !confirm("設定変更と削除ができるオーナーとして追加しますか？")) return;
     const submit = $("#invite button");
-    submit.disabled = true;
+    savingSettings = submit.disabled = form.inert = true;
     notice.textContent = "";
     try {
       await api("/staff","POST",data);
@@ -307,7 +395,7 @@ function staffAdmin() {
       notice.textContent = "追加しました。";
       handoff(data);
       await refresh();
-    } finally { submit.disabled = false; }
+    } finally { savingSettings = submit.disabled = form.inert = false; }
   });
 }
 
@@ -641,14 +729,14 @@ document.addEventListener("keydown", event => {
     toggle.focus();
   }
 });
-$("#logout").onclick = event => { event.preventDefault(); return logout(); };
+$("#logout").onclick = event => { event.preventDefault(); if (leaveSettings()) return logout(); };
 window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
 run(async () => {
   const me = await api("/me");
   actor = me.id;
   showShopName(me.shop_name);
   access = me.access;
-  $(".account").append(button(me.login_id ? "パスワード変更" : "ID・パスワード設定",()=>credentials(me)));
+  $(".account").append(button(me.login_id ? "パスワード変更" : "ID・パスワード設定",()=>{if (leaveSettings()) credentials(me);}));
   if (!document.hidden) document.body.hidden = false;
   owner = me.role === "owner";
   if (me.images) {
@@ -665,35 +753,18 @@ run(async () => {
     const {workScreens}=await import("./work.js");
     if (locked) return;
     work=workScreens({el,row,button,api,owner,actor,format,featureFlags,insightEntry,toggle,visitFields,lines,
-      settings:$("#staff-admin"),refresh:async()=>{await list(page);if(selected) await show(selected);}});
+      settings:$("#ai-settings"),trackSettings,refresh:async()=>{await list(page);if(selected) await show(selected);}});
     await work.count();
   }
   insightScreens();
-  if (owner) {await counselingSettings(); await channelSettings(); await optionSettings();}
-  if (owner) { staffAdmin(); await pending(); }
-})();
-
-async function counselingSettings() {
-  const box=el("section");
-  $("#staff-admin").append(box);
-  async function render() {
-    const result=await api("/counseling-items");
-    counselingItems=result.items ?? [];
-    box.replaceChildren(el("h2","カウンセリング項目（有効は10件まで）"));
-    for (const item of counselingItems) {
-      const label=el("input"), order=el("input"), active=el("input");
-      label.value=item.label; label.maxLength=120; label.setAttribute("aria-label","表示名");
-      order.type="number"; order.value=item.sort_order; order.setAttribute("aria-label","並び順");
-      active.type="checkbox"; active.checked=!!item.active; active.setAttribute("aria-label","有効");
-      box.append(row(el("small",item.key),label,order,active,button("保存",async()=>{
-        await api("/counseling-items/"+item.id,"PUT",{label:label.value,sort_order:Number(order.value),active:active.checked ? 1:0}); await render();
-      })));
-    }
-    const label=el("input"); label.placeholder="新しい項目名"; label.maxLength=120;
-    box.append(row(label,button("項目を追加",async()=>{await api("/counseling-items","POST",{label:label.value}); await render();})));
+  if (owner) {
+    counselingSettings();
+    await channelSettings();
+    optionSettings();
+    staffAdmin();
+    await pending();
   }
-  await render();
-}
+})();
 
 function table(headers,rows) {
   const t=el("table"), head=el("tr");
@@ -704,6 +775,7 @@ function table(headers,rows) {
 function insightEntry(label,build,container=$("#features")) {
   const panel=el("section","","insights"); panel.hidden=true; document.body.append(panel); insightPanels.push(panel);
   const entry=button(label,async()=>{
+    if (!leaveSettings()) return;
     for (const screen of insightPanels) screen.hidden=true;
     $("#staff-admin").hidden=true;
     $("main").hidden=true; panel.hidden=false;
@@ -736,7 +808,7 @@ function insightScreens() {
       const r=await api("/reports?month="+month.value);content.replaceChildren(el("h2",r.month+" 月次集計"),table(labels,[values(r.monthly)]),el("h2","日別"),table(["日付",...labels],Object.entries(r.daily).map(([k,v])=>[k,...values(v)])),el("h2","担当別"),table(["担当",...labels],Object.values(r.staff).map(v=>[v.name,...values(v)])),el("h2","コース別件数"),table(["コース","件数"],Object.entries(r.courses)));
     }
     panel.append(row(month,button("表示",render),button("当月",async()=>{month.value=new Date().toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"}).slice(0,7);await render();}),button("先月",async()=>{const d=new Date();const parts=d.toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"}).split("-");month.value=new Date(Date.UTC(+parts[0],+parts[1]-2,1)).toISOString().slice(0,7);await render();})),content);await render();
-  });
+  },$("#analytics"));
   if (owner && featureFlags.csv) insightEntry("CSV",async panel=>{
     async function download(kind) {
       const response=await fetch("/api/v1/csv/"+kind,{cache:"no-store",redirect:"error"});
@@ -757,18 +829,7 @@ function insightScreens() {
         preview.replaceChildren(el("p",result.imported+"件取り込みました。"),table(["行番号","理由"],result.errors.map(r=>[r.row,r.error])));csv="";file.value="";await list();
       }));
     });panel.append(el("h2","顧客CSVを取り込む"),file,preview);
-  });
-}
-
-async function optionSettings() {
-  const box=el("section");$("#staff-admin").append(box);
-  box.append(el("h2","オプション設定"),el("small","表示とAPIを切り替えます。保存したデータは保持されます。変更後に画面を再読み込みします。"));
-  box.append(el("small","下書きオフ時はエージェントと下書き保存が停止し、要約は即反映のみ使えます。タスクオフ時はタスク下書きも停止します。"));
-  for (const [key,label] of [["lists","リスト"],["reports","集計"],["csv","CSV書き出し・取り込み"],["photo_compare","写真比較"],["drafts","下書き・承認"],["summary","要約貼り付け"],["agent","エージェント投入"],["tasks","タスク"]]) {
-    const input=el("input");input.type="checkbox";input.checked=!!featureFlags[key];
-    const wrapper=el("label",label);wrapper.append(input);
-    input.onchange=run(async()=>{await api("/feature-flags","PUT",{key,enabled:input.checked});location.reload();});box.append(wrapper);
-  }
+  },$("#analytics"));
 }
 
 function channelChoices(input, items, current) {
@@ -784,25 +845,222 @@ function channelChoices(input, items, current) {
   }
   sync();return choices;
 }
+
+function settingsHeading(box,title,save) {
+  const heading=el("div","","settings-title"), status=el("p");
+  status.setAttribute("role","status");
+  heading.append(el("h2",title),button("変更を保存",async()=>{
+    if (savingSettings) return;
+    savingSettings=box.inert=true;
+    status.textContent="";
+    try {
+      await save();
+      status.textContent="保存しました。";
+    } finally { savingSettings=box.inert=false; }
+  },"primary"));
+  box.append(heading,status);
+  box.oninput=()=>{status.textContent="";};
+  return status;
+}
+
+function counselingSettings() {
+  orderedSettings($("#counseling"),counselingItems,true);
+}
 async function channelSettings() {
-  const box=el("section");$("#staff-admin").append(box);
-  box.append(el("h2","来店経路の候補"));
-  const list=el("div"), input=el("input");input.maxLength=120;input.setAttribute("aria-label","追加する来店経路");
-  async function render() {
-    const result=await api("/channel-options");const items=result.items ?? [];list.replaceChildren();
-    for (const [index,item] of items.entries()) {
-      const move=async delta=>{
-        await api("/channel-options/"+item.id,"PUT",{move:delta<0 ? "up" : "down"});await render();
+  orderedSettings($("#channels"),(await api("/channel-options")).items ?? [],false);
+}
+
+function orderedSettings(box,initial,counseling) {
+  const path=counseling ? "/counseling-items" : "/channel-options";
+  const list=el("div"), candidate=el("input");
+  const saved=new Map(initial.map(item=>[item.id,item]));
+  let items,dragged;
+  const status=settingsHeading(box,counseling ? "カウンセリング項目" : "来店経路",save);
+  box.append(el("p",counseling ? "有効にできる項目は10件までです。" : "来店記録で選択できる来店経路を設定します。"));
+  if (counseling) {
+    const head=el("div","","counsel-grid headings");
+    for (const text of ["表示順","項目名","項目キー","有効"]) head.append(el("span",text));
+    box.append(head);
+  }
+  box.append(list);
+  function baseline() {
+    return [...saved.values()].sort((a,b)=>a.sort_order-b.sort_order || a.id-b.id);
+  }
+  function reset() {
+    candidate.value="";
+    items=baseline().map(item=>({...item}));
+    status.textContent="";
+    render();
+  }
+  trackSettings(box,()=>{
+    const original=baseline();
+    return !!candidate.value || original.length!==items.length || items.some(({id,label,active},i)=>
+      id!==original[i].id || label!==original[i].label || active!==original[i].active);
+  },reset);
+  function move(from,to) {
+    if (from===to || from<0 || to<0 || to>=items.length) return;
+    items.splice(to,0,...items.splice(from,1));
+    status.textContent="";
+    render();
+    const buttons=list.children[to].querySelectorAll(".move");
+    const preferred=buttons[to<from ? 0 : 1];
+    (preferred.disabled ? buttons[to<from ? 1 : 0] : preferred).focus();
+  }
+  function render() {
+    list.replaceChildren();
+    items.forEach((item,i)=>{
+      const line=el("div","",counseling ? "counsel-grid setting-line" : "channel-line setting-line");
+      const order=el("div","","order"), handle=el("span","⠿","handle");
+      handle.draggable=true;
+      handle.title="ドラッグで並び替え";
+      handle.ondragstart=e=>{dragged=item;e.dataTransfer.setData("text/plain",String(i));};
+      handle.ondragend=()=>{dragged=null;};
+      line.ondragover=e=>{if (dragged) e.preventDefault();};
+      line.ondrop=e=>{
+        if (!dragged) return;
+        e.preventDefault();
+        move(items.indexOf(dragged),i);
+        dragged=null;
       };
-      const up=button("↑ 上へ",()=>move(-1)), down=button("↓ 下へ",()=>move(1));
-      up.disabled=index===0;down.disabled=index===items.length-1;
-      up.setAttribute("aria-label",item.label+"を上へ");down.setAttribute("aria-label",item.label+"を下へ");
-      list.append(row(el("span",item.label),up,down,button("削除",async()=>{
-        if (!confirm(item.label+"を候補から削除しますか？過去の記録は保持されます。")) return;
-        await api("/channel-options/"+item.id,"DELETE");await render();
-      })));
+      order.append(handle);
+      if (counseling) order.append(el("span",String(i+1)));
+      for (const delta of [-1,1]) {
+        const arrow=button(delta<0?"↑":"↓",()=>move(i,i+delta),"plain move");
+        arrow.disabled=!items[i+delta];
+        arrow.setAttribute("aria-label",(item.label || "項目"+(i+1))+(delta<0?"を上へ":"を下へ"));
+        order.append(arrow);
+      }
+      line.append(order);
+      if (counseling) {
+        const label=el("input"), active=el("input"), check=el("label","","enable-item");
+        label.value=item.label;
+        label.maxLength=120;
+        label.placeholder="新しい項目名";
+        label.setAttribute("aria-label","項目名 "+(i+1));
+        label.oninput=()=>{item.label=label.value;};
+        active.type="checkbox";
+        active.checked=!!item.active;
+        active.setAttribute("aria-label","項目 "+(i+1)+" を有効にする");
+        active.onchange=()=>{item.active=Number(active.checked);};
+        check.append(active);
+        line.append(label,el("small",item.key || "保存時に発行"),check);
+      } else line.append(el("span",item.label));
+      if (!counseling || !item.id) {
+        const remove=button("",()=>{
+          if (item.id && !confirm(item.label+"を候補から削除しますか？過去の記録は保持されます。")) return;
+          items.splice(i,1);
+          status.textContent="";
+          render();
+        },"plain trash");
+        remove.setAttribute("aria-label",(item.label || "新しい項目")+"を削除");
+        line.append(remove);
+      }
+      list.append(line);
+    });
+  }
+  if (counseling) {
+    box.append(button("＋ 項目を追加",()=>{
+      items.push({label:"",active:Number(items.filter(x=>x.active).length<10)});
+      status.textContent="";
+      render();
+      list.lastElementChild.querySelector("input").focus();
+    },"add-item"));
+  } else {
+    candidate.maxLength=120;
+    candidate.placeholder="新しい来店経路";
+    candidate.setAttribute("aria-label","追加する来店経路");
+    box.append(row(candidate,button("＋ 候補を追加",addChannel)));
+  }
+  function addChannel() {
+    const label=candidate.value.trim();
+    if (!label || items.some(item=>item.label===label)) throw Error("重複しない来店経路を入力してください。");
+    items.push({label});
+    candidate.value="";
+    status.textContent="";
+    render();
+  }
+  async function save() {
+    if (candidate.value) addChannel();
+    const names=items.map(item=>item.label.trim());
+    if (names.includes("") || new Set(names).size!==items.length) throw Error("空欄または重複している名前を確認してください。");
+    if (counseling && items.filter(item=>item.active).length>10) throw Error("有効にできる項目は10件までです。");
+    // Each request commits separately. Retain successful IDs and the remaining edits on retry.
+    let committed=0;
+    try {
+      if (!counseling) for (const id of saved.keys()) {
+        if (items.some(item=>item.id===id)) continue;
+        await api(path+"/"+id,"DELETE");
+        saved.delete(id);
+        committed++;
+      }
+      const original=baseline();
+      const reordered=items.some((item,i)=>item.id && item.id!==original[i]?.id);
+      const changes=items.map((item,i)=>({
+        item,sort_order:reordered ? i+1 : item.sort_order ?? (original.at(-1)?.sort_order ?? 0)+i-original.length+1
+      }));
+      // Free active slots before enabling additional items.
+      if (counseling) changes.sort((a,b)=>a.item.active-b.item.active);
+      for (const {item,sort_order} of changes) {
+        const old=saved.get(item.id);
+        const data=counseling || old ? {sort_order} : {};
+        if (counseling || !old) data.label=item.label.trim();
+        if (counseling) data.active=item.active;
+        if (old && Object.keys(data).every(key=>old[key]===data[key])) continue;
+        const result=old ? await api(path+"/"+item.id,"PUT",data) : await api(path,"POST",data);
+        saved.set(result.id,result);
+        Object.assign(item,result);
+        committed++;
+        if (!counseling && !old && reordered && result.sort_order!==sort_order) {
+          const moved=await api(path+"/"+result.id,"PUT",{sort_order});
+          saved.set(result.id,moved);
+          Object.assign(item,moved);
+        }
+      }
+      reset();
+    } catch (error) {
+      if (committed) {
+        render();
+        status.textContent="一部を保存しました。残りの変更を確認して再度保存してください。";
+      }
+      throw error;
+    } finally {
+      if (counseling) counselingItems=baseline();
     }
   }
-  box.append(list,row(input,button("候補を追加",async()=>{await api("/channel-options","POST",{label:input.value});input.value="";await render();})));
-  await render();
+  reset();
+}
+
+function optionSettings() {
+  const box=$("#options"), inputs=new Map();
+  let changed=false;
+  const status=settingsHeading(box,"オプション設定",async()=>{
+    for (const [key,input] of inputs) {
+      if (input.checked===!!featureFlags[key]) continue;
+      await api("/feature-flags","PUT",{key,enabled:input.checked});
+      featureFlags[key]=input.checked;
+      status.textContent="一部を保存しました。残りの変更を確認してください。";
+      changed=true;
+    }
+    if (changed) reset();
+  });
+  for (const [key,label] of [["lists","リスト"],["reports","集計"],["csv","CSV書き出し・取り込み"],["photo_compare","写真比較"],["drafts","下書き・承認"],["summary","要約貼り付け"],["agent","エージェント投入"],["tasks","タスク"]]) {
+    const input=el("input");
+    input.type="checkbox";
+    input.setAttribute("role","switch");
+    inputs.set(key,input);
+    const wrapper=el("label",label,"setting-line feature-switch");
+    wrapper.append(input);
+    box.append(wrapper);
+  }
+  box.append(el("small","保存後に画面を再読み込みします。オフにしても保存済みデータは保持されます。下書きオフ時はエージェント投入と下書き保存が停止し、要約は即反映のみ使えます。タスクオフ時はタスク下書きも停止します。"));
+  function reset() {
+    for (const [key,input] of inputs) input.checked=!!featureFlags[key];
+    if (changed) {
+      changed=false;
+      setTimeout(()=>location.reload(),0);
+    }
+    status.textContent="";
+  }
+  trackSettings(box,()=>[...inputs].some(([key,input])=>input.checked!==!!featureFlags[key]),reset);
+  reset();
 }
