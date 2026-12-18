@@ -288,7 +288,7 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     const notice=el("small");
     template.append(button("指示文をコピー",async()=>{await navigator.clipboard.writeText(copy.value);notice.textContent="コピーしました。";}),notice);
     if (owner) settings.append(template);
-    else insightEntry("指示文",panel=>panel.append(template),document.querySelector(".identity"));
+    else insightEntry("指示文",panel=>panel.append(template),document.querySelector(".account"));
   }
   function hideSecret() {if (secret) close();}
   if (owner) {

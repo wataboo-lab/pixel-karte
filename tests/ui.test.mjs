@@ -238,10 +238,13 @@ test("メニューの順序と権限、機能オフ、ロゴのリンク先",asy
   const html=readFileSync("public/index.html","utf8");
   assert.match(html,/<a id="home" href="\/">[^]*?Pixelカルテ\s*<span id="shop-name"><\/span>\s*<\/strong><\/a>/);
   assert.match(html,/id="menu" hidden>\s*<div id="features"><\/div>\s*<div class="account"><\/div>\s*<a [^>]*id="logout">ログアウト/);
-  const all={drafts:true,tasks:true,lists:true,reports:true,csv:true};
+  const all={drafts:true,tasks:true,lists:true,reports:true,csv:true,summary:true};
   const labels=({get})=>[...get("#features").children,...get(".account").children].map(b=>b.textContent);
   assert.deepEqual(labels(await menuTab("owner",all)),["下書き","タスク","リスト","集計","CSV","パスワード変更","設定"]);
-  assert.deepEqual(labels(await menuTab("staff",all)),["下書き","タスク","リスト","パスワード変更"]);
+  const staff=await menuTab("staff",all);
+  assert.deepEqual(labels(staff),["下書き","タスク","リスト","パスワード変更","指示文"]);
+  assert.ok(!staff.get(".identity").children.some(b=>b.textContent==="指示文"));
+  assert.deepEqual(labels(await menuTab("staff",{...all,summary:false})),["下書き","タスク","リスト","パスワード変更"]);
   const off=await menuTab("owner",{drafts:false,tasks:false});
   assert.deepEqual(labels(off),["パスワード変更","設定"]);
   assert.deepEqual(off.counts,[]);
