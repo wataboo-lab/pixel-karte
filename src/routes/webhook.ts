@@ -62,7 +62,9 @@ export async function webhook(req:Request,env:Env) {
   const name=typeof rawTag==="string"?[...rawTag.trim()].slice(0,100).join(""):"";
   if (tag && (!name || name.includes("\0"))) return empty(400);
   const group=!c?"prospect:"+await digest(friend):message?"inquiry:"+c:"tag:"+key;
-  const content=JSON.stringify(!c?{evidence:"LINE 見込み客"}:message?{text:"LINE 問い合わせ対応"}:{memo:"LINE タグ変更："+name});
+  const rawName=data.display_name ?? data.displayName ?? data.name ?? (data.profile as Body)?.display_name ?? (data.friend as Body)?.display_name ?? (data.friend as Body)?.name;
+  const displayName=typeof rawName==="string"?[...rawName.trim()].slice(0,50).join(""):"";
+  const content=JSON.stringify(!c?{evidence:"LINE 見込み客",...(displayName?{display_name:displayName}:{})}:message?{text:"LINE 問い合わせ対応"}:{memo:"LINE タグ変更："+name});
   const create=c?message || tag:!tag;
   if (c && message && !await sql("SELECT 1 FROM feature_flags WHERE key='tasks' AND enabled=1").first()) return empty(403);
   // Reserve the event and associate its review in a single transaction, including concurrent deliveries.

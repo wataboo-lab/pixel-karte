@@ -299,7 +299,7 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     if (id) {
       if (d.source==="webhook") {
         if (kind==="link") {
-          box.append(el("p","見込み客　友だちID末尾 …"+(d.suffix || "")));
+          box.append(el("p","見込み客　"+(content.display_name?content.display_name+"　":"")+"友だちID末尾 …"+(d.suffix || "")));
           if (d.added_at) box.append(el("p","友だち追加　"+format(d.added_at)));
           if (d.inquiry_at) box.append(el("p","最終問い合わせ　"+format(d.inquiry_at)));
           if (d.tagged_at) box.append(el("p","タグ変更　"+format(d.tagged_at)));
