@@ -1,3 +1,5 @@
+import { delivery } from "./followups.ts";
+import { form } from "./forms.ts";
 import { external } from "./links.ts";
 import { submitBooking } from "./agent-reservations.ts";
 import { draftFeature, cleanup, customerRow, submission, validate } from "./drafts.ts";
@@ -22,6 +24,11 @@ export async function manageTokens({req,db,user,auth,sql,method}:Context, part?:
     const data=await body(req);
     const name=field(data,"name",80,true);
     if (data.scope!==undefined || /[\r\n]|pk_agent_/i.test(name)) fail(400,"用途を確認してください。");
+    const granted=data.followup===true?scope+" followups:deliver":scope;
+    if (data.followup===true) {
+      await requireFeature(sql,"line");
+      await requireFeature(sql,"followup");
+    }
     const days=data.expires_days===undefined?30:data.expires_days;
     if (days!==null && days!==30 && days!==90) fail(400,"有効期限を確認してください。");
     // Public lookup ID is independent of the 256-bit secret.
@@ -29,7 +36,7 @@ export async function manageTokens({req,db,user,auth,sql,method}:Context, part?:
     const token="pk_agent_"+id+"."+random(32);
     const [created]=await db.batch([
       sql(`INSERT INTO agent_tokens(id,name,token_hash,scope,expires_at) SELECT ?,?,?,?,datetime('now',?) WHERE ${guard} RETURNING id`,
-        id,name,await digest(token),scope,days===null?null:"+"+days+" days",...args),
+        id,name,await digest(token),granted,days===null?null:"+"+days+" days",...args),
       audit(db,staffActor(user.id),"issue","agent_tokens",{id,onMiss:"skip"})
     ]);
     if (!created.results.length) fail(403,"オーナー専用です。");
@@ -76,11 +83,13 @@ export async function agentEntry(req:Request,db:D1Database) {
     const path=new URL(req.url).pathname.slice("/api/v1/agent".length);
     const status=/^\/(drafts|reservations)\/([1-9]\d*)$/.exec(path);
     const lookup=path==="/customers/lookup";
-    const op=req.method==="POST" && (lookup || path==="/customers/search")?"customers:search":
-      req.method==="POST" && path==="/drafts"?"drafts:create":req.method==="GET" && status?"drafts:status":"";
+    const send=req.method==="POST" && ["/followups/claim","/followups/report"].includes(path);
+    const op=send?"followups:deliver":req.method==="POST" && (lookup || path==="/customers/search")?"customers:search":
+      req.method==="POST" && ["/drafts","/forms"].includes(path)?"drafts:create":req.method==="GET" && status?"drafts:status":"";
     if (!op || !String(used.results[0].scope).split(" ").includes(op)) fail(403,"許可されていない操作です。");
     await requireFeature(sql,"agent");
     await requireFeature(sql,"drafts");
+    if (send) return await delivery(db,sql,id,path,await body(req));
     if (status) {
       await cleanup({sql,db});
       const draft=positive(Number(status[2]));
@@ -101,6 +110,11 @@ export async function agentEntry(req:Request,db:D1Database) {
     // Count and reserve inside one statement. Replays and failed inserts consume no quota.
     const usage=`(SELECT count(*) FROM audit_events WHERE actor_type='agent' AND actor_ref=? AND action=?
       AND result='ok' AND occurred_at>=datetime('now','+9 hours','start of day','-9 hours'))`;
+    async function accepted(response:Response) {
+      await sql("UPDATE line_settings SET last_received=CURRENT_TIMESTAMP WHERE id=1").run();
+      return response;
+    }
+    if (path==="/forms") return await accepted(await form(db,sql,id,input,usage));
     if (lookup) {
       await requireFeature(sql,"customer_links");
       const link=external(input);
@@ -136,11 +150,16 @@ export async function agentEntry(req:Request,db:D1Database) {
     const c=customerId(input.customer_id);
     await draftFeature(sql,input.kind);
     if (input.kind==="link" && !c) fail(400,"対象顧客を選んでください。");
+    const lineBooking=input.kind==="reservation" && String((input.content as Body)?.source_system).trim().toLowerCase()==="l-harness";
+    if (lineBooking) await requireFeature(sql,"line");
     const receipt=await submission(sql,"agent",id,input,"submit");
     const {key,hash,replay}=receipt;
     const existing=await replay();
-    if (existing) return existing;
-    if (input.kind==="reservation") return await submitBooking(db,sql,id,input,receipt,usage);
+    if (existing) return lineBooking?await accepted(existing):existing;
+    if (input.kind==="reservation") {
+      const response=await submitBooking(db,sql,id,input,receipt,usage);
+      return lineBooking?await accepted(response):response;
+    }
     await customerRow(sql,c);
     const content=JSON.stringify(await validate(sql,input.kind,input.content));
     const [created]=await db.batch<Body>([

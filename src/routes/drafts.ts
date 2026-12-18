@@ -15,7 +15,7 @@ const noteKeys=["feature","preference","ng_note","memo"];
 const visitKeys=["visited_at","courses","retail_items","course_price","retail_price","memo","counseling_values","staff_id","nomination","channel"];
 const marker="[要確認]";
 const marked=(value:unknown)=>JSON.stringify(value)?.includes(marker);
-const labels:Record<string,string>={manual:"手入力",summary:"要約貼り付け",agent:"エージェント",form:"フォーム",recording:"録音AI"};
+const labels:Record<string,string>={webhook:"LINE",manual:"手入力",summary:"要約貼り付け",agent:"エージェント",form:"フォーム",recording:"録音AI"};
 
 // Hash both inputs so opaque keys and already-erased content never need to be retained in plaintext.
 export async function submission(sql:SQL,source:string,actor:number,input:Body,operation:string) {
@@ -158,18 +158,24 @@ export async function drafts(ctx:Context,id:number|null) {
   if (id && (!row || row.status==="expired" && user.role!=="owner")) fail(404,"下書きが見つかりません。");
   if (row?.subtype==="receipt") fail(404,"下書きが見つかりません。");
   if (row?.subtype) row.kind=row.subtype;
+  if (row?.line_group || row?.source==="form") await requireFeature(sql,"line");
+  const prospect=row?.line_group && row.kind==="link";
   await draftFeature(sql,row?.kind);
   if (method==="GET") {
     if (row) {
       await audit(db,actor,"read","drafts",{id}).run();
       const {id:key,customer_id,kind,source,token_id,created_by,created_at,reviewed_by,resolved_at,status,reason,version}=row;
-      return json({id:key,customer_id,kind,source,token_id,created_by,created_at,reviewed_by,resolved_at,status,reason,version,
+      const info=prospect?await sql(`SELECT substr(friend_id,-4) suffix,
+        min(CASE WHEN event_type='friend_add' THEN occurred_at END) added_at,
+        max(CASE WHEN event_type='message_received' THEN occurred_at END) inquiry_at,
+        max(CASE WHEN event_type='tag_change' THEN occurred_at END) tagged_at FROM webhook_events WHERE draft_id=?`,id).first():null;
+      return json({id:key,customer_id,kind,source:row.line_group?"webhook":source,line_at:row.line_at,...info,token_id,created_by,created_at,reviewed_by,resolved_at,status,reason,version,
         content:JSON.parse(String(row.content)),original:JSON.parse(String(row.original))});
     }
     const status=url.searchParams.get("status") ?? "pending";
     if (!["pending","approved","rejected",...(user.role==="owner"?["expired"]:[])].includes(status)) fail(403,"表示できません。");
     const offset=(positive(Number(url.searchParams.get("page") ?? 1))-1)*50;
-    const filter=`(kind!='task' OR (SELECT enabled FROM feature_flags WHERE key='tasks')=1)
+    const filter=`(source!='form' OR (SELECT enabled FROM feature_flags WHERE key='line')=1) AND (kind!='task' OR (SELECT enabled FROM feature_flags WHERE key='tasks')=1)
       AND (subtype IS NULL OR subtype='link' AND (SELECT enabled FROM feature_flags WHERE key='customer_links')=1
         OR subtype='reservation' AND (SELECT enabled FROM feature_flags WHERE key='reservations')=1)`;
     if (url.searchParams.get("count")==="1") {
@@ -178,7 +184,7 @@ export async function drafts(ctx:Context,id:number|null) {
     }
     const [count,list]=await db.batch<Body>([
       sql(`SELECT count(*) n FROM drafts WHERE status='pending' AND ${filter}`),
-      sql(`SELECT d.id,coalesce(d.subtype,d.kind) kind,d.source,d.created_at,d.status,c.name FROM drafts d LEFT JOIN visible_customers c ON d.customer_id=c.id
+      sql(`SELECT d.id,coalesce(d.subtype,d.kind) kind,CASE WHEN d.line_group IS NOT NULL THEN 'webhook' ELSE d.source END source,d.created_at,d.status,c.name FROM drafts d LEFT JOIN visible_customers c ON d.customer_id=c.id
         WHERE status=? AND ${filter} ORDER BY d.created_at DESC,d.id DESC LIMIT 51 OFFSET ?`,status,offset),
       audit(db,actor,"list","drafts")
     ]);
@@ -193,7 +199,7 @@ export async function drafts(ctx:Context,id:number|null) {
   const kind=row?.kind ?? input.kind;
   if (typeof kind!=="string") fail(400,"種別を確認してください。");
   if (kind==="reservation" && !row) fail(400,"予約は台帳で作成してください。");
-  const source=String(row?.source ?? (paste?"summary":"manual"));
+  const source=String(row?.line_group?"webhook":row?.source ?? (paste?"summary":"manual"));
   const action=row?input.action:immediate?"approve":"create";
   if (row && row.status!=="pending") fail(409,"処理済みの下書きです。");
   if (typeof action!=="string" || (row && !["edit","reject","approve"].includes(action))) fail(400,"操作を確認してください。");
@@ -224,8 +230,11 @@ export async function drafts(ctx:Context,id:number|null) {
     const fields=object(submitted);
     fields.counseling_values={...object(raw.counseling_values),...object(fields.counseling_values)};
   }
-  const data=await validate(sql,kind,submitted,prev,approve?user:undefined);
-  const content=JSON.stringify(data);
+  const friend=prospect?await sql("SELECT friend_id FROM webhook_events WHERE draft_id=? LIMIT 1",id).first():null;
+  if (prospect && !friend) fail(409,"通知の保存期限を過ぎています。");
+  const data=prospect?{source_system:"l-harness",external_id:friend?.friend_id,evidence:"LINE 見込み客"}
+    :await validate(sql,kind,submitted,prev,approve?user:undefined);
+  const content=JSON.stringify(prospect?prev:data);
   const original=JSON.stringify(raw ?? input.content ?? data);
   const effect=approve?await reflection(ctx,kind,data,c,source,input.allow_duplicate,row):null;
   if (!approve) await customerRow(sql,c);

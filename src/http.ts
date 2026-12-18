@@ -23,6 +23,15 @@ export function itemName(label: unknown) {
 }
 export async function body(req: Request, limit = 40000): Promise<Body> {
   if (req.headers.get("content-type")?.split(";")[0] !== "application/json") fail(415, "JSONが必要です。");
+  const bytes=await rawBody(req,limit);
+  let data;
+  try { data = JSON.parse(new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(bytes)); } catch { fail(400, "JSONが不正です。"); }
+  if (!data || typeof data !== "object" || Array.isArray(data)) fail(400, "入力が不正です。");
+  if (/pk_agent_\d+\.[a-f0-9]{64}/i.test(JSON.stringify(data))) fail(400,"資格情報は保存できません。");
+  return data;
+}
+
+export async function rawBody(req:Request,limit:number) {
   if (Number(req.headers.get("Content-Length")) > limit) fail(413,"入力が大きすぎます。");
   const reader = req.body?.getReader();
   if (!reader) fail(400,"本文が必要です。");
@@ -38,11 +47,7 @@ export async function body(req: Request, limit = 40000): Promise<Body> {
     buffer.set(value,size);
     size += value.byteLength;
   }
-  let data;
-  try { data = JSON.parse(new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(buffer.subarray(0,size))); } catch { fail(400, "JSONが不正です。"); }
-  if (!data || typeof data !== "object" || Array.isArray(data)) fail(400, "入力が不正です。");
-  if (/pk_agent_\d+\.[a-f0-9]{64}/i.test(JSON.stringify(data))) fail(400,"資格情報は保存できません。");
-  return data;
+  return buffer.subarray(0,size);
 }
 
 export type Context = {

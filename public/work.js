@@ -1,5 +1,5 @@
 const kinds={reservation:"予約",link:"紐付け提案",visit:"来店記録",note:"顧客メモに追記",task:"頼まれもの"};
-const sources={manual:"手入力",agent:"エージェント",summary:"要約貼り付け",form:"フォーム",recording:"録音AI"};
+const sources={webhook:"LINE",manual:"手入力",agent:"エージェント",summary:"要約貼り付け",form:"フォーム",recording:"録音AI"};
 const states={pending:"未確認",approved:"承認済み",rejected:"差し戻し",expired:"期限切れ"};
 const noteFields=[["feature","特徴"],["preference","好み"],["ng_note","NG"],["memo","メモ"]];
 const stamp=s=>s?new Date(s.replace(" ","T")+"Z").toLocaleString("ja-JP"):"—";
@@ -297,7 +297,15 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     const {kind,content,version,id}=d;
     box.append(el("h2",kinds[kind]));
     if (id) {
-      box.append(el("small",sources[d.source]+" ・ "+(d.token_id?"トークン "+d.token_id:"スタッフ "+d.created_by)+" ・ "+stamp(d.created_at)));
+      if (d.source==="webhook") {
+        if (kind==="link") {
+          box.append(el("p","見込み客　友だちID末尾 …"+(d.suffix || "")));
+          if (d.added_at) box.append(el("p","友だち追加　"+format(d.added_at)));
+          if (d.inquiry_at) box.append(el("p","最終問い合わせ　"+format(d.inquiry_at)));
+          if (d.tagged_at) box.append(el("p","タグ変更　"+format(d.tagged_at)));
+        } else box.append(el("p","LINE　最終通知 "+format(d.line_at)));
+      }
+      else box.append(el("small",sources[d.source]+" ・ "+(d.token_id?"トークン "+d.token_id:"スタッフ "+d.created_by)+" ・ "+stamp(d.created_at)));
       if (d.original && kind!=="link" && kind!=="reservation") {
         const original=el("details");
         original.append(el("summary","投入時の原文"),el("pre",JSON.stringify(d.original,null,2)));
@@ -320,6 +328,9 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
       box.append(el("p",[content.name,content.phone].filter(Boolean).join("　")),
         el("small","顧客を選んで承認すると仮予約になります。確定は予約台帳で行ってください。"));
       read=await bookingInputs(box,content,today());
+    } else if (kind==="link" && d.source==="webhook") {
+      box.append(el("p","本人と名前を確認し、紐付ける顧客を選んでください。新規の場合は先に顧客を登録してください。"));
+      read=()=>content;
     } else if (kind==="link") {
       const ids=linkInputs(box,content);
       const evidence=input(box,"根拠（個人情報は入力しないでください）",content.evidence);
@@ -369,7 +380,7 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
           await review(box,d,async()=>{close();await render(status,page);if (d.kind==="task") await update("tasks");if (d.kind==="reservation") await update("reservations");await refresh();});
           open(box);
         }
-        for (const d of result.items) list.append(action([kinds[d.kind],d.name || "顧客未選択",sources[d.source],stamp(d.created_at)].join("　"),
+        for (const d of result.items) list.append(action([d.source==="webhook" && d.kind==="link"?"見込み客":kinds[d.kind],d.name || "顧客未選択",sources[d.source],stamp(d.created_at)].join("　"),
           async()=>showDraft(await api("/drafts/"+d.id)),"work-item"));
         if (!result.items.length) list.append(el("p","該当する下書きはありません。"));
         if (page>1) list.append(button("前へ",()=>render(status,page-1)));
@@ -460,12 +471,13 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     box.append(row(el("h3","エージェント用トークン"),action("一覧・失効 →",load,"plain")),fields,tokens);
     const name=input(fields,"用途名","","text");
     const days=input(fields,"有効期限","30","select",[["30","30日"],["90","90日"],["","無期限"]]);
-    trackSettings(settings,()=>!!name.value || days.value!=="30",()=>{name.value=""; days.value="30";});
+    const send=flags.line && flags.followup?input(fields,"承認済みフォローの取得・結果報告","no","select",[["no","許可しない"],["yes","許可する"]]):null;
+    trackSettings(settings,()=>!!name.value || days.value!=="30" || send?.value==="yes",()=>{name.value=""; days.value="30";if(send) send.value="no";});
     async function load() {
       const {items}=await api("/agent-tokens");
       tokens.replaceChildren();
       if (!items.length) tokens.append(el("p","発行済みのトークンはありません。"));
-      for(const t of items) tokens.append(row(el("small",t.name+" #"+t.id+"　"+(t.scope?"":"権限なし・再発行が必要　")+
+      for(const t of items) tokens.append(row(el("small",t.name+" #"+t.id+"　"+(t.scope?t.scope.includes("followups:deliver")?"フォロー取得可　":"":"権限なし・再発行が必要　")+
         "期限 "+(t.expires_at?stamp(t.expires_at):"なし")+"　最終使用 "+stamp(t.last_used_at)),
         action("失効",async()=>{if (confirm("このトークンを失効しますか？")) {await api("/agent-tokens/"+t.id,"DELETE");await load();}})));
     }
@@ -473,10 +485,11 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
       let result;
       settings.inert=true;
       try {
-        result=await api("/agent-tokens","POST",{name:name.value,expires_days:Number(days.value)||null});
+        result=await api("/agent-tokens","POST",{name:name.value,followup:send?.value==="yes",expires_days:Number(days.value)||null});
       } finally { settings.inert=false; }
       name.value="";
       days.value="30";
+      if (send) send.value="no";
       if (document.hidden) {
         await load();
         tokens.prepend(el("p","発行中に画面が非表示になりました。発行した #"+result.id+" を失効して再発行してください。"));
@@ -491,5 +504,40 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     },"primary"));
     settings.append(box);
   }
-  return {customerWork,modal,error,count,close,pasteButton,hideSecret};
+  function showKey(value) {
+    const panel=el("div");
+    secret=input(panel,"署名鍵は今回のみ表示します。連携先へ登録後に閉じてください。",value);
+    secret.readOnly=true;
+    panel.append(button("コピー",()=>navigator.clipboard.writeText(secret.value)));
+    open(panel);
+  }
+  function followupButton(visit) {
+    async function render() {
+      const {items}=await api("/followups?visit_id="+visit.id);
+      const panel=el("div");
+      panel.append(el("h2","来店後フォロー"),el("p",format(visit.visited_at)+"　"+(visit.courses ?? [visit.course]).join(" / ")));
+      const next=input(panel,"次回目安日","","date");
+      const time=input(panel,"リマインド時刻（日本時間）","10:00","time");
+      for (const [kind,label] of [["thanks","お礼・ホームケア"],["reminder","次回来店リマインド"]]) {
+        const item=items.find(i=>i.kind===kind);
+        panel.append(el("h3",label));
+        if (!item) panel.append(action("下書きを作る",async()=>{
+          await api("/followups","POST",{visit_id:visit.id,kind,next_date:next.value,time:time.value});
+          await render();
+        }));
+        else {
+          panel.append(el("small","送信先　…"+(item.suffix || "解除済み")),el("pre",item.message),el("small","送信予定　"+format(item.scheduled_at)));
+          if (item.approved_by || item.stopped) panel.append(el("p",item.sent_at?"送信済み":item.stopped?"紐付け解除・停止":item.claimed_at?"取得済み・報告待ち":"承認済み・未送信"));
+          else panel.append(action("承認する",async()=>{
+            if (!confirm("宛先・文面・日時を確認し、エージェントへの送信指示を承認しますか？")) return;
+            await api("/followups","POST",{action:"approve",id:item.id});
+            await render();
+          },"primary"));
+        }
+      }
+      open(panel);
+    }
+    return action("フォローを作る",render,"followup-button");
+  }
+  return {followupButton,showKey,customerWork,modal,error,count,close,pasteButton,hideSecret};
 }

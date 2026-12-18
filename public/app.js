@@ -255,6 +255,7 @@ function staffAdmin() {
     current.hidden=true;
     current=next;
     current.hidden=false;
+    if (current.id==="line-settings") void run(lineSettings)();
     for (const tab of tabs) tab.setAttribute("aria-current",String(tab.getAttribute("aria-controls")===current.id));
     window.scrollTo(0,0);
   }
@@ -524,6 +525,8 @@ async function show(id, n = 1) {
     notes.append(el("small","担当　"+(visitStaff.find(i=>i.id===v.staff_id)?.display_name || "未設定")+"　"+(v.nomination || "未設定")+"　"+(v.channel || "")));
     for (const [key,value] of Object.entries(v.counseling_values ?? {})) if (value)
       notes.append(el("p",(counselingItems.find(i=>i.key===key)?.label || key)+"　"+value));
+    if (work && featureFlags.line && featureFlags.followup && featureFlags.customer_links && featureFlags.drafts)
+      notes.append(work.followupButton(v));
     entry.append(notes);
     if (media) entry.append(media.gallery(v,usage,refresh,lines,featureFlags.photo_compare ? compareSelection : null));
     detail.append(entry);
@@ -1058,7 +1061,7 @@ function optionSettings() {
     }
     if (changed) reset();
   });
-  for (const [key,label] of [["lists","リスト"],["reports","集計"],["csv","CSV書き出し・取り込み"],["photo_compare","写真比較"],["drafts","下書き・承認"],["summary","要約貼り付け"],["agent","エージェント投入"],["tasks","タスク"],["reservations","予約台帳"],["customer_links","顧客紐付け"]]) {
+  for (const [key,label] of [["lists","リスト"],["reports","集計"],["csv","CSV書き出し・取り込み"],["photo_compare","写真比較"],["drafts","下書き・承認"],["summary","要約貼り付け"],["agent","エージェント投入"],["tasks","タスク"],["reservations","予約台帳"],["customer_links","顧客紐付け"],["line","LINE連携"],["followup","来店後フォロー"]]) {
     const input=el("input");
     input.type="checkbox";
     input.setAttribute("role","switch");
@@ -1078,4 +1081,87 @@ function optionSettings() {
   }
   trackSettings(box,()=>[...inputs].some(([key,input])=>input.checked!==!!featureFlags[key]),reset);
   reset();
+}
+
+async function lineSettings() {
+  const box=$("#line-settings");
+  box.replaceChildren();
+  box.inert=true;
+  let info;
+  try {info=await api("/line");} finally {box.inert=false;}
+  const pairs=el("div"), messages={}, fields=[], careRows=[], careBox=el("div");
+  function read() {
+    const entries=fields.map(({key,target})=>[key.value.trim(),target.value]);
+    return {care:Object.fromEntries(careRows.map(r=>[r.course.value.trim(),r.text.value])),mapping:Object.fromEntries(entries),templates:Object.fromEntries(Object.entries(messages).map(([k,v])=>[k,v.value]))};
+  }
+  let saved;
+  settingsHeading(box,"LINE連携",async()=>{
+    const data=read();
+    if (Object.keys(data.mapping).length!==fields.length || Object.hasOwn(data.mapping,"")) throw Error("フォーム項目キーの空欄・重複を確認してください。");
+    if (Object.keys(data.care).length!==careRows.length || Object.hasOwn(data.care,"")) throw Error("施術名の空欄・重複を確認してください。");
+    await api("/line","PUT",data);
+    saved=JSON.stringify(data);
+  });
+  const state=el("p",info.connected?"接続中":"未接続");
+  box.append(row(state,button(info.issued?"署名鍵を交換":"署名鍵を発行",async()=>{
+    if (!featureFlags.line) throw Error("オプション設定でLINE連携をオンにしてください。");
+    if (!confirm("署名鍵を発行しますか？以前の鍵はすぐに無効になります。")) return;
+    box.inert=true;
+    try {
+      const {key}=await api("/line/key","POST",{});
+      if (document.hidden) throw Error("画面が非表示になりました。鍵を交換してください。");
+      work.showKey(key);
+      state.textContent=featureFlags.drafts && featureFlags.customer_links?"接続中":"未接続";
+      box.querySelector(".row button").textContent="署名鍵を交換";
+    } finally {box.inert=false;}
+  })),el("small","受信にはLINE連携・下書き・顧客紐付けと署名鍵の設定が必要です。"),
+    el("p","最終取得日時　"+(info.last_received?format(info.last_received.replace(" ","T")+"Z"):"未取得")),
+    el("p","未処理の通知　"+info.pending+"件"));
+  box.append(el("h3","送信指示"),el("p","今月の送信済み　"+info.sent+"件　／　承認済み未送信　"+info.unsent+"件"));
+  if (info.sent+info.unsent>=180) box.append(el("p","無料枠（月200通）に近づいています。ほかの配信も含め、残り通数を確認してください。","error"));
+  function add(k="",v="") {
+    const line=el("div","","line-pair"),key=el("input"),target=el("select");
+    key.value=k;
+    key.placeholder="フォーム項目キー";
+    key.setAttribute("aria-label","フォーム項目キー");
+    target.setAttribute("aria-label","カウンセリング項目");
+    for (const item of counselingItems.filter(i=>i.active || i.key===v)) {
+      const option=el("option",item.label+(item.active?"":"（無効）"));
+      option.value=item.key;
+      target.append(option);
+    }
+    if (v) target.value=v;
+    const pair={key,target};
+    fields.push(pair);
+    line.append(key,target,button("削除",()=>{line.remove();fields.splice(fields.indexOf(pair),1);}));
+    pairs.append(line);
+  }
+  box.append(el("h3","フォーム項目の対応"),el("small","対応のない回答は来店メモに入ります。"),pairs,button("＋ 対応を追加",()=>add()));
+  for (const [k,v] of Object.entries(info.mapping)) add(k,v);
+  box.append(el("h3","送信文テンプレート"),el("small","差し込みは {顧客名} {施術名} {次回目安日} のみ。カルテ本文や健康情報は入力しないでください。"));
+  for (const [k,title] of [["thanks","お礼・ホームケア"],["reminder","次回来店リマインド"]]) {
+    const label=el("label",title),text=messages[k]=el("textarea");
+    text.value=info.templates[k];
+    text.maxLength=1000;
+    label.append(text);
+    box.append(label);
+  }
+  function addCare(name="",value="") {
+    const line=el("div","","line-pair"),course=el("input"),text=el("textarea");
+    course.value=name;
+    course.placeholder="施術名";
+    course.setAttribute("aria-label","施術名");
+    text.value=value;
+    text.placeholder="ホームケア案内";
+    text.setAttribute("aria-label","ホームケア案内");
+    text.maxLength=500;
+    const entry={course,text};
+    careRows.push(entry);
+    line.append(course,text,button("削除",()=>{line.remove();careRows.splice(careRows.indexOf(entry),1);}));
+    careBox.append(line);
+  }
+  box.append(el("h3","施術別ホームケア"),el("small","来店記録の施術名と一致した案内をお礼の末尾に加えます。"),careBox,button("＋ 案内を追加",()=>addCare()));
+  for (const [name,value] of Object.entries(info.care)) addCare(name,value);
+  saved=JSON.stringify(read());
+  trackSettings(box,()=>saved!==JSON.stringify(read()) || fields.length!==Object.keys(read().mapping).length || careRows.length!==Object.keys(read().care).length,()=>box.replaceChildren());
 }
