@@ -64,7 +64,8 @@ export async function webhook(req:Request,env:Env) {
   const group=!c?"prospect:"+await digest(friend):message?"inquiry:"+c:"tag:"+key;
   const rawName=data.display_name ?? data.displayName ?? data.name ?? (data.profile as Body)?.display_name ?? (data.friend as Body)?.display_name ?? (data.friend as Body)?.name;
   const displayName=typeof rawName==="string"?[...rawName.trim()].slice(0,50).join(""):"";
-  const content=JSON.stringify(!c?{evidence:"LINE 見込み客",...(displayName?{display_name:displayName}:{})}:message?{text:"LINE 問い合わせ対応"}:{memo:"LINE タグ変更："+name});
+  const payloadKeys=[...Object.keys(event),...Object.keys(data).map(k=>"data."+k)].slice(0,50);
+  const content=JSON.stringify(!c?{evidence:"LINE 見込み客",payload_keys:payloadKeys,...(displayName?{display_name:displayName}:{})}:message?{text:"LINE 問い合わせ対応"}:{memo:"LINE タグ変更："+name});
   const create=c?message || tag:!tag;
   if (c && message && !await sql("SELECT 1 FROM feature_flags WHERE key='tasks' AND enabled=1").first()) return empty(403);
   // Reserve the event and associate its review in a single transaction, including concurrent deliveries.
@@ -74,7 +75,7 @@ export async function webhook(req:Request,env:Env) {
   if (create) batch.push(sql(`INSERT INTO drafts(customer_id,kind,subtype,source,created_by,content,original,line_group,line_at)
     SELECT ?,?,?,'form',?,?,?,?,? WHERE changes()=1
     ON CONFLICT(line_group) WHERE status='pending' DO UPDATE SET
-    line_at=max(drafts.line_at,excluded.line_at),version=drafts.version+1`,
+    line_at=max(drafts.line_at,excluded.line_at),content=excluded.content,version=drafts.version+1`,
     c ?? null,c && message?"task":"note",c?null:"link",generation.issuer,content,content,group,at),
     sql(`UPDATE webhook_events SET state='pending',draft_id=(SELECT id FROM drafts WHERE line_group=? AND status='pending')
       WHERE changes()=1 AND event_key=?`,group,key));
