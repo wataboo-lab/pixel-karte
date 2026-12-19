@@ -21,7 +21,7 @@ export async function lineSearch(ctx:Context,env:Env) {
   let items;
   try {
     const result=await fetch(env.LINE_BRIDGE_ORIGIN+"/search",{
-      method:"POST",redirect:"error",signal:AbortSignal.timeout(20000),
+      method:"POST",redirect:"manual",signal:AbortSignal.timeout(20000),
       headers:{Authorization:"Bearer "+env.LINE_SEARCH_TOKEN,"Content-Type":"application/json"},
       body:JSON.stringify({search})
     });

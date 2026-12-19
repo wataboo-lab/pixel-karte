@@ -23,7 +23,7 @@ class Rejected extends Error {
 async function request(send:Fetch,origin:string,path:string,key:string,data?:unknown,idempotencyKey?:string) {
   if (!key || new URL(origin).origin!==origin || !origin.startsWith("https://")) throw new Error("Configuration");
   const r=await send(origin+path,{
-    method:data===undefined?"GET":"POST",redirect:"error",signal:AbortSignal.timeout(15000),
+    method:data===undefined?"GET":"POST",redirect:"manual",signal:AbortSignal.timeout(15000),
     headers:{Authorization:"Bearer "+key,"Content-Type":"application/json",
       ...(idempotencyKey?{"Idempotency-Key":idempotencyKey}:{})},
     body:JSON.stringify(data)
@@ -43,7 +43,7 @@ export async function search(req:Request,env:Env,send:Fetch=fetch) {
     const result=await request(send,env.HARNESS_ORIGIN,"/api/friends?"+query,env.STAFF_KEY);
     if (result.success!==true) throw new Error("Search");
     return json({items:candidates((result.data as Row).items,env.LINE_ACCOUNT_ID)},{headers:{"Cache-Control":"no-store"}});
-  } catch(e) {return reply(e instanceof Response?400:502);}
+  } catch(e) {console.error("search_failed",e instanceof Rejected?e.status:(e as Error)?.message);return reply(e instanceof Response?400:502);}
 }
 
 function timestamp(value:unknown) {
