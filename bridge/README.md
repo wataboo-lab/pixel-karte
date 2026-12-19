@@ -2,6 +2,8 @@
 
 店舗・LINEアカウントごとに別Worker、別D1、別資格を用意します。本体スキーマ14用です。[移行と切り戻し](../docs/operations.md)を確認し、本体には0014まで適用します。隔離環境でテスト用アカウントと架空データによる照合を終えるまで実運用には使えません。
 
+同一ゾーンの workers.dev 間では通常の fetch ではなく、ブリッジの `HARNESS`（専用L Harness）と `PIXEL`（本体）、本体の `BRIDGE`（ブリッジ）をサービスバインディングに設定します。未設定の宛先のみ通常のHTTPS接続を使います。検証時はブリッジの `[vars]` に `DISABLE_SEND = "true"` を指定し、お礼の取得・送信・再報告を停止します。
+
 ## 導入手順
 
 1. 店主と対象アカウント、既存リソース、保持期間、費用条件、復旧手順を確認します。既存の運用エージェントと直接Webhookの配信は停止し、取得済み指示と既存の紐付けを照合します。新規構築や切り替えは店主承認後に行います。
@@ -20,7 +22,7 @@
 
 ## 照合するAPI契約
 
-- 顧客画面の「LINEと紐付ける」から本体の POST /api/v1/line/search を呼びます。本体が共有資格付きで POST /search を呼び、ブリッジが GET /api/friends に search、lineAccountId、limit=20 を渡します。別アカウントの候補を除外し、id、lineAccountId、displayName、pictureUrl だけを返します。アイコンは profile.line-scdn.net と obs.line-scdn.net のHTTPSに限定します。本人確認後、POST /api/v1/line/propose で候補を再検索し、下書きを承認して確定します。表示名やアイコンだけで判断しません。
+- 顧客画面の「LINEと紐付ける」から本体の POST /api/v1/line/search を呼びます。本体が共有資格付きで POST /search を呼び、ブリッジが GET /api/friends に lineAccountId、limit=100、offset を渡します。検索語をURLに含めず、同一アカウントの表示名を部分一致で絞ってから最大20件を返します。50ページでも20件に達せず続きがある場合は不完全な結果を返さず失敗します。返すのは id、lineAccountId、displayName、pictureUrl だけです。アイコンは profile.line-scdn.net と obs.line-scdn.net のHTTPSに限定します。本人確認後、POST /api/v1/line/propose で候補を再検索し、下書きを承認して確定します。表示名やアイコンだけで判断しません。
 - L Harness側はBearer認証です。[公開版 v0.26.2 の友だち一覧と個別送信](https://github.com/Shudesu/line-harness-oss/blob/v0.26.2/apps/worker/src/routes/friends.ts)に従い、検索は success が真のとき data.items を読みます。total、hasNextPage も data 内です。識別子は英数字・ハイフン・下線の1〜96文字を仮定し、l-harness の external_id は `lh:<lineAccountId>:<内部id>` とします。通知・予約・回答の friendId と一覧の id の一致を必ず確認します。lineUserId や既存の単独IDへの推測による変換はしません。未紐付け予約に表示名は付けません。表示名だけの取得方法は未確認です。詳細APIは使用しません。
 - [予約](https://github.com/Shudesu/line-harness-oss/blob/v0.26.2/apps/worker/src/routes/booking.ts)は `GET /api/booking/admin/requests?account_id=…&status=all` の requests（最大500件）です。line_account_id を照合し、id と日本時間の updated_at（時差表記なし）から冪等キーと版を決めます。friend_id、UTCの starts_at・ends_at、menu_name を使用し、menu_id は転送しません。requested を本体の pending に変換し、confirmed も台帳では仮予約または下書きです。明示的な cancelled だけを取消とし、対象なしの409は保留します。
 - [フォーム](https://github.com/Shudesu/line-harness-oss/blob/v0.26.2/apps/worker/src/routes/forms.ts)は設定したIDごとに `GET /api/forms/{id}/submissions` を呼び、success が真のとき data 配列を読みます。応答にアカウントIDがないため、対象アカウント専用のフォームだけを登録してください。formId が取得先と一致する回答を formId と id の組で一度だけ取り込みます。回答更新は取り込みません。friendId を複合IDに変換し、friendName はあれば下書き原文に残します。createdAt は来店日時には使いません。回答 data の項目キーはそのまま、文字列配列は順に改行で結合し、空配列は空文字にします。文字列・文字列配列以外は保留します。message、replyToken 等は除外します。通知やメッセージ履歴は取得しません。
