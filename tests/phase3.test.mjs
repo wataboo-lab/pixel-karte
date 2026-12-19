@@ -267,7 +267,7 @@ async function bridgeFixture(t) {
   await f.flag("followup",true);
   const {id,token}=await f.call("/agent-tokens","POST",{name:"架空",bridge:true,followup:true},201,"owner");
   const env={
-    STAFF_KEY:fakeKey(),RESERVATION_KEY:fakeKey(),FORM_KEY:fakeKey(),SEND_KEY:fakeKey(),
+    STAFF_KEY:fakeKey(),OWNER_KEY:fakeKey(),FORM_IDS:"form",
     HARNESS_ORIGIN:"https://harness.invalid",PIXEL_ORIGIN:"https://pixel.invalid",
     SEARCH_TOKEN:config.LINE_SEARCH_TOKEN,PIXEL_TOKEN:token,LINE_ACCOUNT_ID:account
   };
@@ -283,19 +283,29 @@ async function bridgeFixture(t) {
       return worker.fetch(new Request("http://localhost"+pathname,init),{DB:f.DB});
     }
     assert.equal(origin,env.HARNESS_ORIGIN);
-    const key={"/api/friends":"STAFF_KEY","/api/reservations":"RESERVATION_KEY","/api/forms/responses":"FORM_KEY","/api/messages/send":"SEND_KEY"}[pathname];
-    assert.ok(key && init.headers.Authorization==="Bearer "+env[key]);
-    if (pathname==="/api/messages/send") {
-      sent.push(JSON.parse(init.body));
-      return Response.json({sent:true});
+    const key=pathname==="/api/friends"?"STAFF_KEY":"OWNER_KEY";
+    assert.equal(init.headers.Authorization,"Bearer "+env[key]);
+    if (pathname==="/api/friends/"+friendId+"/messages") {
+      assert.equal(init.method,"POST");
+      sent.push({...JSON.parse(init.body),key:init.headers["Idempotency-Key"]});
+      return Response.json({success:true,data:{messageId:"fake-id"}});
     }
-    assert.equal(searchParams.get("lineAccountId"),account);
+    assert.equal(init.method,"GET");
     if (pathname==="/api/friends") {
+      assert.equal(searchParams.get("lineAccountId"),account);
       assert.equal(searchParams.get("search"),"架空");
       assert.equal(searchParams.get("limit"),"20");
-      return Response.json({items:[{...profile,lineAccountId:"other"},...Array(24).fill({...profile,...extra})]});
+      return Response.json({success:true,data:{items:[{...profile,lineAccountId:"other"},...Array(24).fill({...profile,...extra})],
+        total:25,hasNextPage:false}});
     }
-    return Response.json({items:pathname==="/api/reservations"?bookings:forms});
+    if (pathname==="/api/booking/admin/requests") {
+      assert.equal(searchParams.get("account_id"),account);
+      assert.equal(searchParams.get("status"),"all");
+      return Response.json({requests:bookings});
+    }
+    const match=/^\/api\/forms\/([a-z]+)\/submissions$/.exec(pathname);
+    assert.ok(match);
+    return Response.json({success:true,data:forms.filter(r=>r.formId===match[1])});
   }
   const now=Date.now();
   return {...f,env,config,state,bookings,forms,sent,calls,id,send,
@@ -329,15 +339,15 @@ test("LINE検索は共有資格必須、20件・4項目、再照合とスタッ�
   await call("/line/search","POST",query,404);
 });
 
-const booking={...extra,id:"booking",lineAccountId:account,friendId,status:"confirmed",menu:"架空施術",
-  startsAt:"2099-02-01T09:00:00Z",endsAt:"2099-02-01T10:00:00Z",updatedAt:"2026-12-01T00:00:00Z"};
+const booking={...extra,id:"booking",line_account_id:account,friend_id:friendId,status:"requested",menu_id:"menu",menu_name:"架空施術",
+  starts_at:"2099-02-01T09:00:00Z",ends_at:"2099-02-01T10:00:00Z",updated_at:"2026-12-01 00:00:00"};
 test("予約と回答は再巡回・受領応答消失でも一件、表示名と回答の振分け、取消と古い更新の抑止",async t=>{
   const {call,bookings,forms,tick,state,calls,db,one,send}=await bridgeFixture(t);
   await call("/customer_links","POST",{source_system:"l-harness",customer_id:1,external_id},201);
   await call("/line","PUT",{mapping:{q:"request"}},200,"owner");
   bookings.push(booking);
-  forms.push({...extra,id:"answer",formId:"form",friendName:"架空表示",lineAccountId:account,friendId,
-    answers:{q:"架空の希望",reply_token:extra.replyToken,message:extra.message}});
+  forms.push({...extra,id:"answer",formId:"form",friendName:"架空表示",createdAt:"2026-12-01T00:00:00",friendId,
+    data:{q:["架空の希望","選択肢"],reply_token:extra.replyToken,message:extra.message}});
   await tick(0,async(url,init)=>{
     const r=await send(url,init);
     if (/\/(forms|drafts)$/.test(url)) throw new Error("lost");
@@ -351,14 +361,14 @@ test("予約と回答は再巡回・受領応答消失でも一件、表示名�
   assert.equal(one("SELECT count(*) n FROM drafts WHERE source='form'").n,1);
   const draft=await call("/drafts/"+one("SELECT id FROM drafts WHERE source='form'").id);
   assert.equal(draft.original.friend_name,"架空表示");
-  assert.equal(draft.content.counseling_values.request,"架空の希望");
-  bookings[0]={...booking,status:"cancelled",updatedAt:"2026-12-02T00:00:00Z"};
+  assert.equal(draft.content.counseling_values.request,"架空の希望\n選択肢");
+  bookings[0]={...booking,status:"cancelled",updated_at:"2026-12-02T00:00:00.123"};
   await tick(35);
   bookings[0]=booking;
   await tick(40);
   assert.equal(one("SELECT status FROM reservations").status,"cancelled");
   assert.equal(calls.filter(c=>c.pathname.endsWith("/agent/drafts")).length,3);
-  assert.equal(calls.filter(c=>c.pathname.endsWith("/responses")).length,3);
+  assert.equal(calls.filter(c=>c.pathname.endsWith("/submissions")).length,3);
   assert.doesNotMatch(JSON.stringify(calls),/FAKE-BODY|FAKE-REPLY/);
   for (const database of [db,state]) for (const {name} of database.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()) {
     const data=JSON.stringify(database.prepare('SELECT * FROM "'+name+'"').all());
@@ -400,13 +410,14 @@ test("承認前は送らず、承認後の並行巡回・報告障害・同じcl
   await call("/followups","POST",{action:"approve",id});
   let claimed;
   async function lost(url,init) {
-    if (url.endsWith("/report")) throw new Error("offline");
+    if (url.endsWith("/followups/report")) throw new Error("offline");
     const r=await send(url,init);
     if (url.endsWith("/claim")) claimed=await r.clone().json();
     return r;
   }
   await Promise.all([tick(5,lost),tick(5,lost)]);
-  assert.deepEqual(sent,[{friendId,lineAccountId:account,message:one("SELECT message FROM followups").message}]);
+  assert.deepEqual(sent,[{messageType:"text",trackLinks:false,key:"pixel-thanks-"+account+"-"+id,content:one("SELECT message FROM followups").message}]);
+  assert.equal((await f.settings()).bridge.find(r=>r.job==="thanks").state,"reporting");
   assert.equal(one("SELECT sent_at FROM followups").sent_at,null);
   await tick(20,(url,init)=>url.endsWith("/claim")?Response.json(claimed):send(url,init));
   assert.ok(one("SELECT sent_at FROM followups").sent_at);
@@ -444,11 +455,111 @@ test("送信応答が消失した指示は再実行も成功報告もしない",
   await f.call("/followups","POST",{action:"approve",id});
   await f.tick(0,async(url,init)=>{
     const result=await f.send(url,init);
-    if (url.endsWith("/messages/send")) throw new Error("lost");
+    if (url.endsWith("/messages")) throw new Error("lost");
     return result;
   });
   await f.tick(15);
   assert.equal(f.sent.length,1);
   assert.equal(f.one("SELECT sent_at FROM followups").sent_at,null);
   assert.equal(f.state.prepare("SELECT pending FROM jobs WHERE job='thanks'").get().pending,1);
+});
+
+test("予約の更新は日本時間、施術はUTC。欠落・古い版・他アカウントで上書きしない",async t=>{
+  const f=await bridgeFixture(t);
+  await f.call("/customer_links","POST",{source_system:"l-harness",customer_id:1,external_id},201);
+  f.bookings.push(booking);
+  await f.tick();
+  f.bookings.length=0;
+  await f.tick(5);
+  assert.equal(f.one("SELECT status FROM reservations").status,"pending");
+  f.bookings.push({...booking,status:"confirmed",updated_at:"2026-12-01T00:00:00.001"});
+  await f.tick(10);
+  f.bookings[0]=booking;
+  f.bookings.push({...booking,line_account_id:"other",id:"other"});
+  await f.tick(15);
+  const items=f.calls.filter(c=>c.pathname.endsWith("/agent/drafts")).map(c=>JSON.parse(c.body));
+  assert.deepEqual(items.map(x=>x.source_updated_at),["2026-11-30T15:00:00.000Z","2026-11-30T15:00:00.001Z"]);
+  assert.deepEqual(items.map(x=>x.source_status),["pending","confirmed"]);
+  assert.notEqual(items[0].idempotency_key,items[1].idempotency_key);
+  assert.equal(items[0].content.starts_at,booking.starts_at);
+  assert.equal(items[0].content.ends_at,booking.ends_at);
+  assert.equal(f.one("SELECT status FROM reservations").status,"pending");
+  assert.equal((await f.settings()).bridge.find(r=>r.job==="reservations").pending,1);
+});
+
+test("設定フォームだけを個別取得し、同一回答IDはフォーム別に初回だけ取り込む",async t=>{
+  const f=await bridgeFixture(t);
+  f.env.FORM_IDS="form, second, form";
+  for (const formId of ["form","second","other"]) f.forms.push({formId,id:"same",friendId,friendName:null,
+    data:{q:["架空A","架空B"]},createdAt:"2026-12-01T00:00:00"});
+  await f.tick();
+  f.forms[0].data.q="変更後";
+  await f.tick(15);
+  assert.equal(f.one("SELECT count(*) n FROM drafts WHERE source='form'").n,2);
+  assert.equal(f.calls.filter(c=>c.pathname.endsWith("/agent/forms")).length,2);
+  assert.equal(f.calls.filter(c=>c.pathname.endsWith("/submissions")).length,4);
+  delete f.env.FORM_IDS;
+  await f.tick(30);
+  assert.equal((await f.settings()).bridge.find(r=>r.job==="forms").state,"disabled");
+  assert.equal(f.calls.filter(c=>c.pathname.endsWith("/submissions")).length,4);
+});
+
+test("巡回報告はブリッジ資格限定。余分な項目・不正な値・停止中の報告を拒否",async t=>{
+  const f=await bridgeFixture(t);
+  const report={job:"forms",pending:4,state:"retry"};
+  const post=(data,code,token=f.env.PIXEL_TOKEN)=>f.call("/agent/bridge/report","POST",data,code,token);
+  await post(report,403,(await f.issue()).token);
+  for (const edit of [{pending:-1},{pending:0.5},{state:"架空"},{job:"other"},{message:"架空"}])
+    await post({...report,...edit},400);
+  await post(report,200);
+  f.db.exec("UPDATE line_bridge_status SET reported_at=datetime('now','-21 minutes')");
+  assert.equal((await f.settings()).bridge[0].stale,1);
+  await f.flag("line",false);
+  await post({...report,pending:0},403);
+  assert.equal((await f.settings()).bridge[0].pending,4);
+});
+
+for (const problem of ["不正な宛先","取得応答消失","成功番号なし","不正な指示番号"]) {
+  test(problem+"は照合待ちのまま残し、自動再送しない",async t=>{
+    const f=await bridgeFixture(t);
+    const id=await thanks(f);
+    await f.call("/followups","POST",{action:"approve",id});
+    await f.tick(0,async(url,init)=>{
+      const r=await f.send(url,init);
+      if (url.endsWith("/claim")) {
+        if (problem==="取得応答消失") throw new Error("lost");
+        const {items}=await r.json();
+        if (problem==="不正な宛先") items[id].external_id="lh:other:fiction";
+        if (problem==="不正な指示番号") return Response.json({items:{bad:items[id]}});
+        return Response.json({items});
+      }
+      if (url.endsWith("/messages")) return Response.json({success:true,data:{}});
+      return r;
+    });
+    await f.tick(15);
+    const report=(await f.settings()).bridge.find(r=>r.job==="thanks");
+    assert.equal(report.state,"stopped");
+    assert.equal(report.pending,1);
+    assert.equal(f.sent.length,problem==="成功番号なし"?1:0);
+    assert.equal(f.one("SELECT sent_at FROM followups").sent_at,null);
+    for (const c of f.calls.filter(c=>c.pathname.endsWith("/bridge/report")))
+      assert.deepEqual(Object.keys(JSON.parse(c.body)).sort(),["job","pending","state"]);
+  });
+}
+
+test("巡回報告の障害は送信を巻き戻さず、次回の集計で復旧する",async t=>{
+  const f=await bridgeFixture(t);
+  const id=await thanks(f);
+  await f.call("/followups","POST",{action:"approve",id});
+  await f.tick(0,(url,init)=>{
+    if (url.endsWith("/bridge/report")) throw new Error("offline");
+    return f.send(url,init);
+  });
+  assert.deepEqual((await f.settings()).bridge,[]);
+  assert.ok(f.one("SELECT sent_at FROM followups").sent_at);
+  await f.tick(15);
+  assert.equal(f.sent.length,1);
+  const {bridge}=await f.settings();
+  assert.equal(bridge.length,3);
+  assert.ok(bridge.every(r=>r.pending===0 && r.state==="ok" && !r.stale));
 });

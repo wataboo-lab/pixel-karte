@@ -34,7 +34,9 @@ export async function lineSettings(ctx:Context,master?:string) {
         AND occurred_at>=datetime('now','+9 hours','start of month','-9 hours')) sent,
       count(*) unsent FROM followups WHERE approved_by IS NOT NULL AND sent_at IS NULL`).first();
     const templates=(await sql("SELECT kind,message FROM followup_templates").all()).results;
-    return json({...counts,connected:!!(ready && info?.enabled && info.issued),issued:!!info?.issued,
+    const bridge=(await sql(`SELECT job,pending,state,reported_at,
+      reported_at<datetime('now','-20 minutes') stale FROM line_bridge_status ORDER BY job`).all()).results;
+    return json({...counts,bridge,connected:!!(ready && info?.enabled && info.issued),issued:!!info?.issued,
       care:JSON.parse(String(info?.care)),last_received:info?.last_received,pending:info?.pending,mapping:JSON.parse(String(info?.mapping)),
       templates:Object.fromEntries(templates.map(t=>[t.kind,t.message]))});
   }

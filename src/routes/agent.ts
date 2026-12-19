@@ -91,12 +91,29 @@ export async function agentEntry(req:Request,db:D1Database) {
     const op=send?"followups:deliver":req.method==="POST" && (lookup || path==="/customers/search")?"customers:search":
       req.method==="POST" && ["/drafts","/forms"].includes(path)?"drafts:create":req.method==="GET" && status?"drafts:status":"";
     const probe=bridge && req.method==="POST" && path==="/bridge/status";
-    if (!probe && !(bridge && op==="drafts:create") && (!op || !scopes.includes(op))) fail(403,"許可されていない操作です。");
+    const report=bridge && req.method==="POST" && path==="/bridge/report";
+    if (!probe && !report && !(bridge && op==="drafts:create") && (!op || !scopes.includes(op))) fail(403,"許可されていない操作です。");
     await requireFeature(sql,"agent");
     await requireFeature(sql,"drafts");
     if (bridge) {
       await requireFeature(sql,"line");
       await requireFeature(sql,"customer_links");
+      if (report) {
+        const input=await body(req,512);
+        const {job,pending,state}=input;
+        if (Object.keys(input).length!==3 || typeof job!=="string" || !["reservations","forms","thanks"].includes(job) ||
+            typeof pending!=="number" || !Number.isSafeInteger(pending) || pending<0 ||
+            typeof state!=="string" || !["ok","retry","disabled",...(job==="thanks"?["stopped","reporting"]:[])].includes(state))
+          fail(400,"巡回報告の形式を確認してください。");
+        // A claim may have committed before the bridge received its ID.
+        const claimed=job==="thanks"?await sql(`SELECT count(*) n FROM followups
+          WHERE claimed_by=? AND kind='thanks' AND sent_at IS NULL`,id).first<{n:number}>():null;
+        const missing=(claimed?.n??0)>pending;
+        await sql(`INSERT INTO line_bridge_status(job,pending,state) VALUES(?,?,?)
+          ON CONFLICT(job) DO UPDATE SET pending=excluded.pending,state=excluded.state,reported_at=CURRENT_TIMESTAMP`,
+          job,Math.max(pending,claimed?.n??0),missing?"stopped":state).run();
+        return json({ok:true});
+      }
       if (probe) return json({enabled:true,followup:scopes.includes("followups:deliver") &&
         !!await sql("SELECT 1 FROM feature_flags WHERE key='followup' AND enabled=1").first()});
     }

@@ -7,9 +7,8 @@ type Env = {
   HARNESS_ORIGIN:string;
   PIXEL_ORIGIN:string;
   STAFF_KEY:string;
-  RESERVATION_KEY:string;
-  FORM_KEY:string;
-  SEND_KEY?:string;
+  OWNER_KEY:string;
+  FORM_IDS?:string;
   PIXEL_TOKEN:string;
   SEARCH_TOKEN:string;
 };
@@ -21,11 +20,12 @@ class Rejected extends Error {
   constructor(status:number) {super("Upstream rejected");this.status=status;}
 }
 
-async function request(send:Fetch,origin:string,path:string,key:string,data?:unknown) {
+async function request(send:Fetch,origin:string,path:string,key:string,data?:unknown,idempotencyKey?:string) {
   if (!key || new URL(origin).origin!==origin || !origin.startsWith("https://")) throw new Error("Configuration");
   const r=await send(origin+path,{
     method:data===undefined?"GET":"POST",redirect:"error",signal:AbortSignal.timeout(15000),
-    headers:{Authorization:"Bearer "+key,"Content-Type":"application/json"},
+    headers:{Authorization:"Bearer "+key,"Content-Type":"application/json",
+      ...(idempotencyKey?{"Idempotency-Key":idempotencyKey}:{})},
     body:JSON.stringify(data)
   });
   if (!r.ok) throw new Rejected(r.status);
@@ -41,7 +41,8 @@ export async function search(req:Request,env:Env,send:Fetch=fetch) {
     lineId(env.LINE_ACCOUNT_ID,"check");
     const query=new URLSearchParams({search,lineAccountId:env.LINE_ACCOUNT_ID,limit:"20"});
     const result=await request(send,env.HARNESS_ORIGIN,"/api/friends?"+query,env.STAFF_KEY);
-    return json({items:candidates(result.items,env.LINE_ACCOUNT_ID)},{headers:{"Cache-Control":"no-store"}});
+    if (result.success!==true) throw new Error("Search");
+    return json({items:candidates((result.data as Row).items,env.LINE_ACCOUNT_ID)},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {return reply(e instanceof Response?400:502);}
 }
 
@@ -51,25 +52,38 @@ function timestamp(value:unknown) {
   return Date.parse(value);
 }
 
-async function project(job:string,r:Row,account:string) {
-  if (r.lineAccountId!==account) throw new Error("Account");
-  if (job==="forms") {
+function bookingRevision(value:unknown) {
+  if (typeof value!=="string" || !/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,3})?$/.test(value))
+    throw new Error("JST");
+  const local=value.replace(" ","T");
+  const revision=timestamp(local+"+09:00");
+  if (!new Date(revision+9*60*minute).toISOString().startsWith(local)) throw new Error("JST");
+  return revision;
+}
+
+async function project(r:Row,account:string,formId?:string) {
+  if (formId) {
+    if (r.formId!==formId || (r.lineAccountId!=null && r.lineAccountId!==account)) throw new Error("Form");
     const form_id=field(r,"formId",200,true),response_id=field(r,"id",200,true);
-    if (!r.answers || typeof r.answers!=="object" || Array.isArray(r.answers)) throw new Error("Answers");
-    const answers=Object.fromEntries(Object.entries(r.answers).filter(([key])=>
+    if (!r.data || typeof r.data!=="object" || Array.isArray(r.data)) throw new Error("Answers");
+    const answers=Object.fromEntries(Object.entries(r.data).filter(([key])=>
       !/^(message|body|text|replytoken|messagetext|messagebody|eventdata)$/i.test(key.replace(/[_-]/g,""))));
-    if (Object.values(answers).some(v=>typeof v!=="string")) throw new Error("Answer");
+    for (const [key,value] of Object.entries(answers)) {
+      if (Array.isArray(value) && value.every(v=>typeof v==="string")) answers[key]=value.join("\n");
+      else if (typeof value!=="string") throw new Error("Answer");
+    }
     return {id:JSON.stringify([account,form_id,response_id]),revision:0,path:"/forms",
       data:{schema_version:1,form_id,response_id,friend_id:lineId(account,r.friendId),
-        friend_name:field(r,"friendName",120,true),answers}};
+        friend_name:r.friendName==null?undefined:field(r,"friendName",120),answers}};
   }
-  const id=lineId(account,r.id),revision=timestamp(r.updatedAt);
-  const status=r.status;
-  if (status!=="pending" && status!=="confirmed" && status!=="cancelled") throw new Error("Status");
+  if (r.line_account_id!==account) throw new Error("Account");
+  const id=lineId(account,r.id),revision=bookingRevision(r.updated_at);
+  if (r.status!=="requested" && r.status!=="confirmed" && r.status!=="cancelled") throw new Error("Status");
+  const status=r.status==="requested"?"pending":r.status;
   const pair={source_system:"l-harness",external_id:id};
   const content=status==="cancelled"?{...pair,action:"cancel"}:{...pair,customer_system:"l-harness",
-    customer_external_id:lineId(account,r.friendId),starts_at:field(r,"startsAt",50,true),
-    ends_at:field(r,"endsAt",50,true),courses:[field(r,"menu",120,true)]};
+    customer_external_id:lineId(account,r.friend_id),starts_at:field(r,"starts_at",50,true),
+    ends_at:field(r,"ends_at",50,true),courses:[field(r,"menu_name",120,true)]};
   const bytes=new TextEncoder().encode(JSON.stringify([id,revision]));
   const idempotency_key=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
   return {id,revision,path:"/drafts",data:{schema_version:1,kind:"reservation",idempotency_key,content,
@@ -82,23 +96,28 @@ export async function poll(env:Env,send:Fetch=fetch,now=Date.now()) {
   const account=env.LINE_ACCOUNT_ID;
   lineId(account,"check");
 
+  const formIds=[...new Set((env.FORM_IDS??"").split(",").map(x=>x.trim()).filter(Boolean))];
   async function ingest(job:string) {
-    const forms=job==="forms";
-    const path=forms?"/api/forms/responses?":"/api/reservations?limit=500&";
-    const {items}=await request(send,env.HARNESS_ORIGIN,path+new URLSearchParams({lineAccountId:account}),
-      forms?env.FORM_KEY:env.RESERVATION_KEY);
-    if (!Array.isArray(items)) throw new Error("List");
+    const sources=job==="forms"?formIds:[undefined];
     const seen=new Map((await sql("SELECT item_id,revision FROM received WHERE job=?",job)
       .all<{item_id:string,revision:number}>()).results.map(r=>[r.item_id,r.revision]));
     const deferred=new Map((await sql("SELECT item_id,revision,retry_at FROM deferred WHERE job=?",job)
       .all<{item_id:string,revision:number,retry_at:number}>()).results.map(r=>[r.item_id,r]));
     const queue=new Map<string,Awaited<ReturnType<typeof project>>>();
     let invalid=0;
-    for (const row of items) {
-      try {
-        const item=await project(job,row,account);
-        if (item.revision>(queue.get(item.id)?.revision ?? seen.get(item.id) ?? -1)) queue.set(item.id,item);
-      } catch {invalid++;}
+    for (const formId of sources) {
+      if (formId) lineId(account,formId);
+      const path=formId?"/api/forms/"+formId+"/submissions":
+        "/api/booking/admin/requests?"+new URLSearchParams({account_id:account,status:"all"});
+      const result=await request(send,env.HARNESS_ORIGIN,path,env.OWNER_KEY);
+      const items=formId?(result.success===true?result.data:null):result.requests;
+      if (!Array.isArray(items)) throw new Error("List");
+      for (const row of items) {
+        try {
+          const item=await project(row,account,formId);
+          if (item.revision>(queue.get(item.id)?.revision ?? seen.get(item.id) ?? -1)) queue.set(item.id,item);
+        } catch {invalid++;}
+      }
     }
     // Keep conflicts visible even when they fall outside the upstream window.
     let pending=invalid+new Set([...queue.keys(),...deferred.keys()]).size;
@@ -125,6 +144,7 @@ export async function poll(env:Env,send:Fetch=fetch,now=Date.now()) {
     return pending;
   }
 
+  class InvalidClaim extends Error {}
   async function deliver() {
     async function report(id:number) {
       const result=await pixel("/followups/report",{id,sent:true});
@@ -140,9 +160,11 @@ export async function poll(env:Env,send:Fetch=fetch,now=Date.now()) {
       }
     }
     const {items}=await pixel("/followups/claim",{kind:"thanks",lineAccountId:account});
+    if (!items || typeof items!=="object" || Array.isArray(items) || Object.keys(items).length>1)
+      throw new InvalidClaim();
     for (const [key,instruction] of Object.entries(items as Record<string,Row>)) {
       const id=Number(key);
-      if (!Number.isSafeInteger(id) || id<=0 || String(id)!==key) throw new Error("Instruction");
+      if (!Number.isSafeInteger(id) || id<=0 || String(id)!==key) throw new InvalidClaim();
       if (!await sql("INSERT OR IGNORE INTO deliveries(id,claimed_at) VALUES(?,?) RETURNING id",id,now).first()) continue;
       const {external_id,message,scheduled_at}=instruction;
       const friendId=String(external_id).split(":")[2];
@@ -151,33 +173,53 @@ export async function poll(env:Env,send:Fetch=fetch,now=Date.now()) {
           due>Date.now() || Date.now()-due>=86400000) continue;
       const check=await pixel("/followups/check",{id,external_id,scheduled_at});
       if (check.approved!==true) continue;
-      const result=await request(send,env.HARNESS_ORIGIN,"/api/messages/send",env.SEND_KEY!,
-        {lineAccountId:account,friendId,message});
-      if (result.sent!==true) throw new Error("Unconfirmed");
+      const result=await request(send,env.HARNESS_ORIGIN,"/api/friends/"+friendId+"/messages",env.OWNER_KEY,
+        {messageType:"text",content:message,trackLinks:false},"pixel-thanks-"+account+"-"+id);
+      const messageId=(result.data as Row)?.messageId;
+      if (result.success!==true || typeof messageId!=="string" || !messageId.trim()) throw new Error("Unconfirmed");
       await sql("UPDATE deliveries SET sent_at=? WHERE id=?",Date.now(),id).run();
       await report(id);
     }
   }
 
   for (const job of ["thanks","reservations","forms"]) {
-    if (job==="thanks" && !env.SEND_KEY) continue;
     const lease=now+10*minute;
     if (!await sql("UPDATE jobs SET next_run=? WHERE job=? AND next_run<=? RETURNING job",lease,job,now).first()) continue;
+    let enabled=false,state="ok";
     try {
       const status=await pixel("/bridge/status",{});
       if (status.enabled!==true) throw new Rejected(403);
+      enabled=true;
+      if (!env.OWNER_KEY) throw new Error("Configuration");
       let remaining=0;
       if (job==="thanks") {
         if (status.followup===true) await deliver();
-      } else remaining=await ingest(job);
+        else state="disabled";
+      } else if (job==="forms" && !formIds.length) state="disabled";
+      else {
+        remaining=await ingest(job);
+        if (remaining) state="retry";
+      }
       await sql(`UPDATE jobs SET last_success=CASE WHEN ?=0 THEN ? ELSE last_success END,next_run=?
         WHERE job=? AND next_run=?`,remaining,now,now+(job==="forms"?15:5)*minute,job,lease).run();
     } catch(e) {
+      state=e instanceof InvalidClaim?"stopped":"retry";
       const delay=e instanceof Rejected && [401,403,429].includes(e.status)?60:15;
       await sql("UPDATE jobs SET next_run=? WHERE job=? AND next_run=?",now+delay*minute,job,lease).run();
-    } finally {
-      if (job==="thanks") await sql("UPDATE jobs SET pending=(SELECT count(*) FROM deliveries WHERE reported_at IS NULL) WHERE job='thanks'").run();
     }
+    if (!enabled) continue;
+    if (job==="thanks") {
+      const counts=await sql("SELECT count(*) pending,count(*)-count(sent_at) stopped FROM deliveries WHERE reported_at IS NULL")
+        .first<{pending:number,stopped:number}>();
+      if (!counts) throw new Error("Counts");
+      await sql("UPDATE jobs SET pending=? WHERE job='thanks'",counts.pending).run();
+      if (counts.stopped || state==="stopped") state="stopped";
+      else if (counts.pending) state="reporting";
+    }
+    const row=await sql("SELECT pending FROM jobs WHERE job=?",job).first<{pending:number}>();
+    // A failed status update must never trigger delivery again.
+    try {await pixel("/bridge/report",{job,pending:row?.pending,state});}
+    catch { /* The owner sees the last report age until the next poll. */ }
   }
 }
 
