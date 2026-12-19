@@ -38,7 +38,7 @@ async function tab(channels=[], fetch, confirm=()=>false) {
     window:{scrollTo(){},addEventListener(name,fn){events[name]=fn}},
     document:{body:node(),createElement:node,querySelector:get,querySelectorAll:()=>[],
       addEventListener(name,fn){events[name]=fn}},
-    location:{assign(path){state.path=path}},
+    location:{origin:"https://shop.invalid",assign(path){state.path=path}},
     localStorage:{setItem(){}},crypto:{randomUUID:()=>"test-lock"},confirm,
     setTimeout(){},clearTimeout(){},setInterval(){},matchMedia:()=>({matches:false}),
     BroadcastChannel:class {
@@ -432,15 +432,32 @@ test("LINE連携の設定に接続・未処理・今月の通数と無料枠の�
   assert.match(text,/接続中.*署名鍵を交換.*未処理の通知　3件.*今月の送信済み　175件.*承認済み未送信　5件.*無料枠（月200通）/s);
 });
 
-test("顧客画面のLINE検索は設定時だけ表示し、選んだ候補を下書きに送る",async()=>{
+test("設定画面の共有用ログインURLとコピー操作を維持する",async()=>{
+  const {get,context}=await settingsTab(()=>true);
+  const html=readFileSync("public/index.html","utf8");
+  assert.match(html,/共有用ログインURL[\s\S]*id="login-url" readonly[\s\S]*id="copy-login-url"/);
+  let copied;
+  context.navigator={clipboard:{writeText:value=>{copied=value;}}};
+  await get("#copy-login-url").onclick();
+  assert.equal(copied,"https://shop.invalid/");
+});
+
+test("顧客画面のLINE候補を自動表示し、追加・絞り込み・確認後の直接登録と解除ができる",async()=>{
   const {context}=await menuTab("staff",{customer_links:true,line:true,drafts:true});
-  const calls=[],flags={customer_links:true,drafts:true,line:false};
+  const calls=[],flags={customer_links:true,drafts:false,line:false};
+  let saved=[],refreshes=0;
   let configured=true;
   const item={displayName:"架空の候補",id:"friend",lineAccountId:"shop",pictureUrl:"https://profile.line-scdn.net/example"};
-  const work=context.workScreens({...context,featureFlags:flags,insightEntry(){},api:async(path,method,data)=>{
+  const work=context.workScreens({...context,featureFlags:flags,insightEntry(){},refresh:()=>{refreshes++;},api:async(path,method,data)=>{
     calls.push({path,data});
-    if (path==="/line/search") return {items:[item]};
-    return {items:[],lineSearch:configured};
+    if (path==="/line/search") {
+      if (data.search==="該当なし") return {items:[]};
+      if (data.offset===50) return {items:[{...item,displayName:"架空追加"}]};
+      return {items:[item],nextOffset:50};
+    }
+    if (path==="/line/link") saved=[{id:5,source_system:"l-harness",line_display_name:item.displayName,line_picture_url:item.pictureUrl}];
+    if (method==="DELETE") saved=[];
+    return {items:saved,lineSearch:configured};
   }});
   const tree=n=>[n,...n.children.flatMap(tree)];
   const find=(box,text)=>tree(box).find(n=>n.textContent===text);
@@ -458,11 +475,46 @@ test("顧客画面のLINE検索は設定時だけ表示し、選んだ候補を�
   modal.removeAttribute=k=>delete modal[k];
   context.confirm=()=>true;
   await find(box,label).onclick();
-  find(modal,"LINEの表示名").children[0].value="架空";
-  await find(modal,"名前で検索").onclick();
+  assert.equal(calls.at(-1).data.search,"");
+  await find(modal,"もっと見る").onclick();
+  assert.ok(find(modal,"架空追加"));
+  assert.ok(find(modal,item.displayName));
+  const name=find(modal,"名前で絞り込む").children[0];
+  name.value="該当なし";
+  name.oninput();
+  await find(modal,"絞り込む").onclick();
+  assert.ok(find(modal,"紐付けできるLINE友だちがいません"));
+  name.value="架空";
+  name.oninput();
+  await find(modal,"絞り込む").onclick();
+  assert.equal(calls.at(-1).data.search,"架空");
+  await find(modal,"選択").onclick();
+  assert.ok(find(modal,"この人を紐付けますか？"));
   assert.ok(find(modal,item.displayName));
   assert.ok(tree(modal).some(n=>n.src===item.pictureUrl));
-  await find(modal,"提案を作成").onclick();
-  assert.equal(calls.find(c=>c.path==="/line/propose")?.data.id,item.id);
-  assert.ok(!calls.some(c=>c.path==="/customer_links"));
+  assert.ok(!calls.some(call=>call.path==="/line/link"));
+  await find(modal,"紐付ける").onclick();
+  assert.equal(calls.at(-1).path,"/line/link");
+  assert.equal(calls.at(-1).data.id,item.id);
+  assert.equal(refreshes,1);
+  const linked=node();
+  flags.line=false;
+  await work.customerWork(linked,1);
+  assert.ok(find(linked,item.displayName));
+  const icon=tree(linked).find(n=>n.src===item.pictureUrl);
+  icon.onerror();
+  assert.ok(icon.hidden);
+  assert.ok(!find(linked,"紐付けを解除"));
+  flags.line=true;
+  linked.replaceChildren();
+  await work.customerWork(linked,1);
+  assert.ok(!find(linked,label));
+  context.confirm=()=>false;
+  await find(linked,"紐付けを解除").onclick();
+  assert.equal(refreshes,1);
+  context.confirm=()=>true;
+  await find(linked,"紐付けを解除").onclick();
+  assert.equal(calls.at(-1).path,"/customer_links/5");
+  assert.equal(refreshes,2);
+  assert.ok(!calls.some(call=>call.path==="/line/propose"));
 });

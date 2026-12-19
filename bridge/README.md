@@ -1,8 +1,8 @@
 # Pixelカルテ LINE連携ブリッジ
 
-店舗・LINEアカウントごとに別Worker、別D1、別資格を用意します。本体スキーマ14用です。[移行と切り戻し](../docs/operations.md)を確認し、本体には0014まで適用します。隔離環境でテスト用アカウントと架空データによる照合を終えるまで実運用には使えません。
+店舗・LINEアカウントごとに別Worker、別D1、別資格を用意します。本体スキーマ15用です。[移行と切り戻し](../docs/operations.md)を確認し、本体には0015まで適用します。隔離環境でテスト用アカウントと架空データによる照合を終えるまで実運用には使えません。
 
-同一ゾーンの workers.dev 間では通常の fetch ではなく、ブリッジの `HARNESS`（専用L Harness）と `PIXEL`（本体）、本体の `BRIDGE`（ブリッジ）をサービスバインディングに設定します。未設定の宛先のみ通常のHTTPS接続を使います。検証時はブリッジの `[vars]` に `DISABLE_SEND = "true"` を指定し、お礼の取得・送信・再報告を停止します。
+Worker間通信にはブリッジの `HARNESS`（専用L Harness）と `PIXEL`（本体）、本体の `BRIDGE`（ブリッジ）のサービスバインディングが必須です。通常のHTTPS接続には切り替えません。検証時はブリッジの `[vars]` に `DISABLE_SEND = "true"` を指定し、お礼の取得・送信・再報告を停止します。
 
 ## 導入手順
 
@@ -22,7 +22,8 @@
 
 ## 照合するAPI契約
 
-- 顧客画面の「LINEと紐付ける」から本体の POST /api/v1/line/search を呼びます。本体が共有資格付きで POST /search を呼び、ブリッジが GET /api/friends に lineAccountId、limit=100、offset を渡します。検索語をURLに含めず、同一アカウントの表示名を部分一致で絞ってから最大20件を返します。50ページでも20件に達せず続きがある場合は不完全な結果を返さず失敗します。返すのは id、lineAccountId、displayName、pictureUrl だけです。アイコンは profile.line-scdn.net と obs.line-scdn.net のHTTPSに限定します。本人確認後、POST /api/v1/line/propose で候補を再検索し、下書きを承認して確定します。表示名やアイコンだけで判断しません。
+- 本体の POST /api/v1/line/search から共有資格付きで POST /search を呼びます。ブリッジは STAFF_KEY で GET /api/friends に lineAccountId、limit=100、offset を渡し、同一アカウントの候補を取得します。絞り込み語はPOST本文のみ。表示名の部分一致で絞り、createdAt の降順（日時不明は末尾、同順位は取得順）で返します。上流50ページを超える場合は不完全な一覧を返さず失敗します。
+- 候補は id、lineAccountId、displayName、pictureUrl のみ。アイコンは profile.line-scdn.net と obs.line-scdn.net のHTTPSに限定します。本体が紐付け済みを除き50件ずつ表示します。本人確認後の POST /api/v1/line/link は内部IDで再取得し、アカウント・表示名・アイコンも一致した場合だけ直接登録します。従来の POST /api/v1/line/propose は下書き経由です。検索語・表示名・アイコンURLをログに残しません。
 - L Harness側はBearer認証です。[公開版 v0.26.2 の友だち一覧と個別送信](https://github.com/Shudesu/line-harness-oss/blob/v0.26.2/apps/worker/src/routes/friends.ts)に従い、検索は success が真のとき data.items を読みます。total、hasNextPage も data 内です。識別子は英数字・ハイフン・下線の1〜96文字を仮定し、l-harness の external_id は `lh:<lineAccountId>:<内部id>` とします。通知・予約・回答の friendId と一覧の id の一致を必ず確認します。lineUserId や既存の単独IDへの推測による変換はしません。未紐付け予約に表示名は付けません。表示名だけの取得方法は未確認です。詳細APIは使用しません。
 - [予約](https://github.com/Shudesu/line-harness-oss/blob/v0.26.2/apps/worker/src/routes/booking.ts)は `GET /api/booking/admin/requests?account_id=…&status=all` の requests（最大500件）です。line_account_id を照合し、id と日本時間の updated_at（時差表記なし）から冪等キーと版を決めます。friend_id、UTCの starts_at・ends_at、menu_name を使用し、menu_id は転送しません。requested を本体の pending に変換し、confirmed も台帳では仮予約または下書きです。明示的な cancelled だけを取消とし、対象なしの409は保留します。
 - [フォーム](https://github.com/Shudesu/line-harness-oss/blob/v0.26.2/apps/worker/src/routes/forms.ts)は設定したIDごとに `GET /api/forms/{id}/submissions` を呼び、success が真のとき data 配列を読みます。応答にアカウントIDがないため、対象アカウント専用のフォームだけを登録してください。formId が取得先と一致する回答を formId と id の組で一度だけ取り込みます。回答更新は取り込みません。friendId を複合IDに変換し、friendName はあれば下書き原文に残します。createdAt は来店日時には使いません。回答 data の項目キーはそのまま、文字列配列は順に改行で結合し、空配列は空文字にします。文字列・文字列配列以外は保留します。message、replyToken 等は除外します。通知やメッセージ履歴は取得しません。
