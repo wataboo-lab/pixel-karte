@@ -3,6 +3,13 @@ main = "worker.ts"
 compatibility_date = "2026-12-01"
 # Secrets: STAFF_KEY, OWNER_KEY, PIXEL_TOKEN, SEARCH_TOKEN
 # Store settings: LINE_ACCOUNT_ID, FORM_IDS, HARNESS_ORIGIN, PIXEL_ORIGIN
+# For same-zone Workers, configure both service bindings with the store's Worker names.
+# [[services]]
+# binding = "HARNESS"
+# service = "sample-harness"
+# [[services]]
+# binding = "PIXEL"
+# service = "sample-karte"
 [triggers]
 crons = ["*/5 * * * *"]
 

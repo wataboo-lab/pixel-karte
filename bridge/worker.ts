@@ -3,6 +3,9 @@ import { body, field, json } from "../src/http.ts";
 
 type Env = {
   STATE:D1Database;
+  HARNESS?:Fetcher;
+  PIXEL?:Fetcher;
+  DISABLE_SEND?:string;
   LINE_ACCOUNT_ID:string;
   HARNESS_ORIGIN:string;
   PIXEL_ORIGIN:string;
@@ -13,6 +16,9 @@ type Env = {
   SEARCH_TOKEN:string;
 };
 type Fetch = typeof fetch;
+function transport(binding:Fetcher|undefined,send:Fetch):Fetch {
+  return binding ? (url,init)=>binding.fetch(url,init) : send;
+}
 type Row = Record<string,unknown>;
 const minute=60000;
 class Rejected extends Error {
@@ -37,13 +43,21 @@ export async function search(req:Request,env:Env,send:Fetch=fetch) {
   if (req.method!=="POST" || new URL(req.url).pathname!=="/search") return reply(404);
   if (!env.SEARCH_TOKEN || req.headers.get("Authorization")!=="Bearer "+env.SEARCH_TOKEN) return reply(403);
   try {
-    const search=field(await body(req,1024),"search",100,true);
+    const term=field(await body(req,1024),"search",100,true).toLowerCase();
     lineId(env.LINE_ACCOUNT_ID,"check");
-    const query=new URLSearchParams({search,lineAccountId:env.LINE_ACCOUNT_ID,limit:"20"});
-    const result=await request(send,env.HARNESS_ORIGIN,"/api/friends?"+query,env.STAFF_KEY);
-    if (result.success!==true) throw new Error("Search");
-    return json({items:candidates((result.data as Row).items,env.LINE_ACCOUNT_ID)},{headers:{"Cache-Control":"no-store"}});
-  } catch(e) {console.error("search_failed",e instanceof Rejected?e.status:(e as Error)?.message);return reply(e instanceof Response?400:502);}
+    const matches:Row[]=[];
+    for (let offset=0;;offset+=100) {
+      const query=new URLSearchParams({lineAccountId:env.LINE_ACCOUNT_ID,limit:"100",offset:String(offset)});
+      const result=await request(transport(env.HARNESS,send),env.HARNESS_ORIGIN,"/api/friends?"+query,env.STAFF_KEY);
+      const page=result.data as Row;
+      if (result.success!==true || !Array.isArray(page?.items)) throw new Error("Search");
+      matches.push(...candidates(page.items.filter(row=>typeof row?.displayName==="string" &&
+        row.displayName.toLowerCase().includes(term)),env.LINE_ACCOUNT_ID));
+      if (matches.length>=20 || !page.hasNextPage) break;
+      if (page.items.length!==100 || offset>=4900) throw new Error("Incomplete search");
+    }
+    return json({items:matches.slice(0,20)},{headers:{"Cache-Control":"no-store"}});
+  } catch(e) {return reply(e instanceof Response?400:502);}
 }
 
 function timestamp(value:unknown) {
@@ -92,7 +106,8 @@ async function project(r:Row,account:string,formId?:string) {
 
 export async function poll(env:Env,send:Fetch=fetch,now=Date.now()) {
   const sql=(q:string,...args:unknown[])=>env.STATE.prepare(q).bind(...args);
-  const pixel=(path:string,data:unknown)=>request(send,env.PIXEL_ORIGIN,"/api/v1/agent"+path,env.PIXEL_TOKEN,data);
+  const harness=transport(env.HARNESS,send);
+  const pixel=(path:string,data:unknown)=>request(transport(env.PIXEL,send),env.PIXEL_ORIGIN,"/api/v1/agent"+path,env.PIXEL_TOKEN,data);
   const account=env.LINE_ACCOUNT_ID;
   lineId(account,"check");
 
@@ -109,7 +124,7 @@ export async function poll(env:Env,send:Fetch=fetch,now=Date.now()) {
       if (formId) lineId(account,formId);
       const path=formId?"/api/forms/"+formId+"/submissions":
         "/api/booking/admin/requests?"+new URLSearchParams({account_id:account,status:"all"});
-      const result=await request(send,env.HARNESS_ORIGIN,path,env.OWNER_KEY);
+      const result=await request(harness,env.HARNESS_ORIGIN,path,env.OWNER_KEY);
       const items=formId?(result.success===true?result.data:null):result.requests;
       if (!Array.isArray(items)) throw new Error("List");
       for (const row of items) {
@@ -173,7 +188,7 @@ export async function poll(env:Env,send:Fetch=fetch,now=Date.now()) {
           due>Date.now() || Date.now()-due>=86400000) continue;
       const check=await pixel("/followups/check",{id,external_id,scheduled_at});
       if (check.approved!==true) continue;
-      const result=await request(send,env.HARNESS_ORIGIN,"/api/friends/"+friendId+"/messages",env.OWNER_KEY,
+      const result=await request(harness,env.HARNESS_ORIGIN,"/api/friends/"+friendId+"/messages",env.OWNER_KEY,
         {messageType:"text",content:message,trackLinks:false},"pixel-thanks-"+account+"-"+id);
       const messageId=(result.data as Row)?.messageId;
       if (result.success!==true || typeof messageId!=="string" || !messageId.trim()) throw new Error("Unconfirmed");
@@ -193,7 +208,7 @@ export async function poll(env:Env,send:Fetch=fetch,now=Date.now()) {
       if (!env.OWNER_KEY) throw new Error("Configuration");
       let remaining=0;
       if (job==="thanks") {
-        if (status.followup===true) await deliver();
+        if (status.followup===true && env.DISABLE_SEND!=="true") await deliver();
         else state="disabled";
       } else if (job==="forms" && !formIds.length) state="disabled";
       else {

@@ -293,8 +293,9 @@ async function bridgeFixture(t) {
     assert.equal(init.method,"GET");
     if (pathname==="/api/friends") {
       assert.equal(searchParams.get("lineAccountId"),account);
-      assert.equal(searchParams.get("search"),"架空");
-      assert.equal(searchParams.get("limit"),"20");
+      assert.equal(searchParams.has("search"),false);
+      assert.equal(searchParams.get("limit"),"100");
+      assert.equal(searchParams.get("offset"),"0");
       return Response.json({success:true,data:{items:[{...profile,lineAccountId:"other"},...Array(24).fill({...profile,...extra})],
         total:25,hasNextPage:false}});
     }
@@ -311,6 +312,36 @@ async function bridgeFixture(t) {
   return {...f,env,config,state,bookings,forms,sent,calls,id,send,
     tick:(minutes=0,fetch=send)=>poll(env,fetch,now+minutes*60000)};
 }
+
+test("LINE検索はサービス経由で次ページも絞り込み、検索語をURLに含めない",async t=>{
+  const {call,config,env}=await bridgeFixture(t);
+  const offsets=[];
+  config.BRIDGE={fetch:(url,init)=>search(new Request(url,init),env)};
+  env.HARNESS={fetch:(url,init)=>{
+    const params=new URL(url).searchParams;
+    assert.deepEqual([...params.keys()].sort(),["limit","lineAccountId","offset"]);
+    assert.equal(init.headers.Authorization,"Bearer "+env.STAFF_KEY);
+    const offset=Number(params.get("offset"));
+    offsets.push(offset);
+    const others=Array(100).fill({...profile,displayName:"対象外"});
+    const items=offset?[...others.slice(0,25),{...profile,lineAccountId:"other"},profile]:others;
+    return Response.json({success:true,data:{items,hasNextPage:!offset}});
+  }};
+  assert.deepEqual((await call("/line/search","POST",{search:"架空"})).items,[profile]);
+  assert.deepEqual(offsets,[0,100]);
+});
+
+test("送信停止時は取得せず、予約とフォームはサービス経由で巡回する",async t=>{
+  const {env,tick,calls,send}=await bridgeFixture(t);
+  env.DISABLE_SEND="true";
+  env.HARNESS={fetch:send};
+  env.PIXEL={fetch:send};
+  await tick(0,async()=>{throw new Error("Unexpected public request");});
+  const paths=calls.map(row=>row.pathname);
+  assert.ok(paths.includes("/api/booking/admin/requests"));
+  assert.ok(paths.includes("/api/forms/form/submissions"));
+  assert.ok(!paths.includes("/api/v1/agent/followups/claim"));
+});
 
 test("LINE検索は共有資格必須、20件・4項目、再照合とスタッフ承認まで未紐付け",async t=>{
   const {call,one,env,config,send,flag}=await bridgeFixture(t);
