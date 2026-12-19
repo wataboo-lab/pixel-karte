@@ -16,11 +16,12 @@ export function dictionary(value:unknown) {
 export async function form(db:D1Database,sql:Context["sql"],id:number,input:Body,usage:string) {
   await requireFeature(sql,"line");
   await requireFeature(sql,"customer_links");
-  if (input.schema_version!==1 || Object.keys(input).some(k=>!["schema_version","form_id","response_id","friend_id","answers","visited_at"].includes(k)))
+  if (input.schema_version!==1 || Object.keys(input).some(k=>!["schema_version","form_id","response_id","friend_id","friend_name","answers","visited_at"].includes(k)))
     fail(400,"フォームの形式を確認してください。");
   const key=await digest(JSON.stringify(["l-harness",field(input,"form_id",200,true),field(input,"response_id",200,true)]));
   const answers=dictionary(input.answers).sort(([a],[b])=>a<b?-1:a>b?1:0);
   const friend=external({source_system:"l-harness",external_id:input.friend_id}).external_id;
+  const friendName=field(input,"friend_name",120);
   const hash=await digest(JSON.stringify([friend,answers,input.visited_at]));
   async function replay() {
     const old=await sql("SELECT id,payload_hash FROM drafts WHERE source='form' AND token_id IS NOT NULL AND idempotency_key=?",key).first();
@@ -46,7 +47,7 @@ export async function form(db:D1Database,sql:Context["sql"],id:number,input:Body
     sql(`INSERT INTO drafts(customer_id,kind,source,token_id,content,original,idempotency_key,payload_hash)
       SELECT (SELECT customer_id FROM customer_links WHERE source_system='l-harness' AND external_id=?),
       'visit','form',?,?,?,?,? WHERE ${usage}<100 ON CONFLICT DO NOTHING RETURNING id`,
-      friend,id,content,content,key,hash,String(id),"submit"),
+      friend,id,content,friendName?JSON.stringify({...JSON.parse(content),friend_name:friendName}):content,key,hash,String(id),"submit"),
     audit(db,{type:"agent",ref:String(id)},"submit","drafts",{insertedId:true,onMiss:"skip"})
   ]);
   if (created.results.length) return json({id:created.results[0].id},{status:201});

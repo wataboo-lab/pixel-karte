@@ -1,0 +1,13 @@
+name = "pixel-karte-line-bridge"
+main = "worker.ts"
+compatibility_date = "2026-12-01"
+# Secrets: STAFF_KEY, RESERVATION_KEY, FORM_KEY, SEND_KEY, PIXEL_TOKEN, SEARCH_TOKEN
+# Store settings: LINE_ACCOUNT_ID, HARNESS_ORIGIN, PIXEL_ORIGIN
+[triggers]
+crons = ["*/5 * * * *"]
+
+[[d1_databases]]
+binding = "STATE"
+database_name = "pixel-line-bridge-state"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"

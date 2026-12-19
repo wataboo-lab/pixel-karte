@@ -55,3 +55,6 @@ private/
 *.JSON*
 *.ndjson
 *.jsonl
+
+!/bridge/wrangler.toml
+!/bridge/migrations/0001_state.sql

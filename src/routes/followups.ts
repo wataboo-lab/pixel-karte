@@ -65,10 +65,18 @@ export async function followups(ctx:Context) {
   return json(created.results[0],{status:201});
 }
 
-export async function delivery(db:D1Database,sql:SQL,token:number,path:string,input:Body) {
+export async function delivery(db:D1Database,sql:SQL,token:number,path:string,input:Body,bridge=false) {
   await check(sql);
   const actor={type:"agent" as const,ref:String(token)};
   const valid="EXISTS(SELECT 1 FROM agent_tokens WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP))";
+  const fresh="julianday(f.scheduled_at) BETWEEN julianday('now','-1 day') AND julianday('now')";
+  if (path==="/followups/check") {
+    const row=await sql(`SELECT 1 FROM followups f JOIN (${linked}) x ON x.id=f.visit_id AND x.link_id=f.link_id
+      WHERE f.id=? AND f.claimed_by=? AND f.approved_by IS NOT NULL AND f.sent_at IS NULL AND f.kind='thanks'
+      AND x.external_id=? AND f.scheduled_at=? AND ${fresh} AND ${enabled} AND ${valid}`,
+      positive(input.id),token,field(input,"external_id",200,true),field(input,"scheduled_at",40,true),token).first();
+    return json({approved:!!row});
+  }
   if (path==="/followups/report") {
     const id=positive(input.id);
     if (input.sent!==true) fail(400,"送信完了時のみ報告してください。");
@@ -81,13 +89,16 @@ export async function delivery(db:D1Database,sql:SQL,token:number,path:string,in
   }
   const kind=input.kind;
   if (kind!=="thanks" && kind!=="reminder") fail(400,"種別を指定してください。");
+  const account=bridge?field(input,"lineAccountId",96,true):"";
+  if (bridge && (kind!=="thanks" || !/^[A-Za-z0-9_-]+$/.test(account))) fail(400,"送信対象を確認してください。");
   // Claim one instruction before returning it. Never lease it back on timeout.
   const [rows]=await db.batch<Body>([
     sql(`UPDATE followups SET claimed_by=?,claimed_at=CURRENT_TIMESTAMP
       WHERE ${enabled} AND ${valid} AND id=(SELECT f.id FROM followups f JOIN (${linked}) x
         ON x.id=f.visit_id AND x.link_id=f.link_id WHERE f.kind=? AND f.approved_by IS NOT NULL
-        AND f.claimed_at IS NULL AND f.sent_at IS NULL ORDER BY f.scheduled_at,f.id LIMIT 1)
-      RETURNING id,(SELECT external_id FROM customer_links WHERE id=followups.link_id) external_id,message,scheduled_at`,token,token,kind),
+        AND f.claimed_at IS NULL AND f.sent_at IS NULL
+        ${bridge?`AND ${fresh} AND instr(x.external_id,?)=1`:""} ORDER BY f.scheduled_at,f.id LIMIT 1)
+      RETURNING id,(SELECT external_id FROM customer_links WHERE id=followups.link_id) external_id,message,scheduled_at`,token,token,kind,...bridge?["lh:"+account+":"]:[]),
     audit(db,actor,"claim","followups",{onMiss:"skip"})
   ]);
   const row=rows.results[0];

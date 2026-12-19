@@ -148,7 +148,7 @@ async function reflection(ctx:Context,kind:string,data:Body,c:number|null,source
     SELECT ${Object.keys(fields).map(()=>"?")} WHERE changes()=1`,...Object.values(fields))};
 }
 
-export async function drafts(ctx:Context,id:number|null) {
+export async function drafts(ctx:Context,id:number|null,lineName?:string) {
   const {sql,db,user,req,method,url,path}=ctx;
   const actor=staffActor(user.id);
   const paste=path.startsWith("/summary");
@@ -159,6 +159,8 @@ export async function drafts(ctx:Context,id:number|null) {
   if (row?.subtype==="receipt") fail(404,"下書きが見つかりません。");
   if (row?.subtype) row.kind=row.subtype;
   if (row?.line_group || row?.source==="form") await requireFeature(sql,"line");
+  const lineProposal=row?.kind==="link" && JSON.parse(String(row.original))?.line_name;
+  if (lineProposal || lineName) await requireFeature(sql,"line");
   const prospect=row?.line_group && row.kind==="link";
   await draftFeature(sql,row?.kind);
   if (method==="GET") {
@@ -175,7 +177,7 @@ export async function drafts(ctx:Context,id:number|null) {
     const status=url.searchParams.get("status") ?? "pending";
     if (!["pending","approved","rejected",...(user.role==="owner"?["expired"]:[])].includes(status)) fail(403,"表示できません。");
     const offset=(positive(Number(url.searchParams.get("page") ?? 1))-1)*50;
-    const filter=`(source!='form' OR (SELECT enabled FROM feature_flags WHERE key='line')=1) AND (kind!='task' OR (SELECT enabled FROM feature_flags WHERE key='tasks')=1)
+    const filter=`((source!='form' AND json_extract(original,'$.line_name') IS NULL) OR (SELECT enabled FROM feature_flags WHERE key='line')=1) AND (kind!='task' OR (SELECT enabled FROM feature_flags WHERE key='tasks')=1)
       AND (subtype IS NULL OR subtype='link' AND (SELECT enabled FROM feature_flags WHERE key='customer_links')=1
         OR subtype='reservation' AND (SELECT enabled FROM feature_flags WHERE key='reservations')=1)`;
     if (url.searchParams.get("count")==="1") {
@@ -234,8 +236,10 @@ export async function drafts(ctx:Context,id:number|null) {
   if (prospect && !friend) fail(409,"通知の保存期限を過ぎています。");
   const data=prospect?{source_system:"l-harness",external_id:friend?.friend_id,evidence:"LINE 見込み客"}
     :await validate(sql,kind,submitted,prev,approve?user:undefined);
+  if (lineProposal && (data.external_id!==prev?.external_id || data.source_system!==prev?.source_system))
+    fail(400,"LINEの候補を変更するには再検索してください。");
   const content=JSON.stringify(prospect?prev:data);
-  const original=JSON.stringify(raw ?? input.content ?? data);
+  const original=JSON.stringify(lineName?{...data,line_name:lineName}:raw ?? input.content ?? data);
   const effect=approve?await reflection(ctx,kind,data,c,source,input.allow_duplicate,row):null;
   if (!approve) await customerRow(sql,c);
   const guard=`${visible} AND (? IS NULL OR EXISTS(SELECT 1 FROM customers WHERE id=? AND version=?))`;

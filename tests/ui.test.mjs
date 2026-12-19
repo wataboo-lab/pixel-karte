@@ -429,3 +429,38 @@ test("LINE連携の設定に接続・未処理・今月の通数と無料枠の�
   assert.equal(get("#error").textContent,"");
   assert.match(text,/接続中.*署名鍵を交換.*未処理の通知　3件.*今月の送信済み　175件.*承認済み未送信　5件.*無料枠（月200通）/s);
 });
+
+test("顧客画面のLINE検索は設定時だけ表示し、選んだ候補を下書きに送る",async()=>{
+  const {context}=await menuTab("staff",{customer_links:true,line:true,drafts:true});
+  const calls=[],flags={customer_links:true,drafts:true,line:false};
+  let configured=true;
+  const item={displayName:"架空の候補",id:"friend",lineAccountId:"shop",pictureUrl:"https://profile.line-scdn.net/example"};
+  const work=context.workScreens({...context,featureFlags:flags,insightEntry(){},api:async(path,method,data)=>{
+    calls.push({path,data});
+    if (path==="/line/search") return {items:[item]};
+    return {items:[],lineSearch:configured};
+  }});
+  const tree=n=>[n,...n.children.flatMap(tree)];
+  const find=(box,text)=>tree(box).find(n=>n.textContent===text);
+  const box=node(),label="LINEと紐付ける";
+  await work.customerWork(box,1);
+  assert.ok(!find(box,label));
+  flags.line=true;
+  configured=false;
+  await work.customerWork(box,1);
+  assert.ok(!find(box,label));
+  configured=true;
+  await work.customerWork(box,1);
+  const modal=work.modal;
+  modal.hasAttribute=k=>!!modal[k];
+  modal.removeAttribute=k=>delete modal[k];
+  context.confirm=()=>true;
+  await find(box,label).onclick();
+  find(modal,"LINEの表示名").children[0].value="架空";
+  await find(modal,"名前で検索").onclick();
+  assert.ok(find(modal,item.displayName));
+  assert.ok(tree(modal).some(n=>n.src===item.pictureUrl));
+  await find(modal,"提案を作成").onclick();
+  assert.equal(calls.find(c=>c.path==="/line/propose")?.data.id,item.id);
+  assert.ok(!calls.some(c=>c.path==="/customer_links"));
+});
