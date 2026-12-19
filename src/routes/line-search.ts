@@ -20,14 +20,14 @@ export async function lineSearch(ctx:Context,env:Env) {
   const search=field(input,"search",100,true);
   let items;
   try {
-    const result=await fetch(env.LINE_BRIDGE_ORIGIN+"/search",{
+    const result=await (env.BRIDGE?env.BRIDGE.fetch("https://bridge/search",{method:"POST",headers:{Authorization:"Bearer "+env.LINE_SEARCH_TOKEN,"Content-Type":"application/json"},body:JSON.stringify({search})}):fetch(env.LINE_BRIDGE_ORIGIN+"/search",{
       method:"POST",redirect:"manual",signal:AbortSignal.timeout(20000),
       headers:{Authorization:"Bearer "+env.LINE_SEARCH_TOKEN,"Content-Type":"application/json"},
       body:JSON.stringify({search})
-    });
-    if (!result.ok) throw new Error();
+    }));
+    if (!result.ok) throw new Error("bridge_"+result.status);
     items=candidates((await result.json<{items:unknown}>()).items);
-  } catch {fail(502,"LINE検索に失敗しました。設定を確認してください。");}
+  } catch(e) {console.error("line_search_failed",(e as Error)?.message);fail(502,"LINE検索に失敗しました。設定を確認してください。");}
   await audit(ctx.db,staffActor(ctx.user.id),"search","customer_links").run();
   if (ctx.path==="/line/search") return json({items});
   const selected=items.find(r=>r.id===input.id && r.lineAccountId===input.lineAccountId && r.displayName===input.displayName);

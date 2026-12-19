@@ -26,3 +26,7 @@ migrations_dir = "migrations"
 
 [triggers]
 crons = ["0 15 * * *"]
+
+[[services]]
+binding = "BRIDGE"
+service = "pixel-karte-line-bridge"
