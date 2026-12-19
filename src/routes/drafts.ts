@@ -132,7 +132,9 @@ async function reflection(ctx:Context,kind:string,data:Body,c:number|null,source
     fields={...data,courses:JSON.stringify(data.courses),name:"",phone:"",customer_id:c,source,token_id:row?.token_id,idempotency_key:row?.idempotency_key};
     table="reservations";
   } else if (kind==="link") {
-    fields={customer_id:c,...external(data),method:"approved",linked_by:user.id};
+    const link=external(data);
+    if (link.source_system==="l-harness") await requireFeature(sql,"line");
+    fields={customer_id:c,...link,method:"approved",linked_by:user.id};
     table="customer_links";
   } else if (kind==="visit") {
     fields={customer_id:c,...visit(data)};

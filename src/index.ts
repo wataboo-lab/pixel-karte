@@ -35,7 +35,7 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, e
   const ctx = {req,db,user,auth,bucket,url,path,method,sql};
   if (path==="/feature-flags") return features(ctx);
   await featureGuard(ctx);
-  if (path==="/line/search" || path==="/line/propose") return lineSearch(ctx,env);
+  if (path==="/line/search" || path==="/line/propose" || path==="/line/link") return lineSearch(ctx,env);
   if (path==="/followups") return followups(ctx);
   if (path==="/line" || path==="/line/key") return lineSettings(ctx,master);
   const link=/^\/customer_links(?:\/([1-9]\d*))?$/.exec(path);

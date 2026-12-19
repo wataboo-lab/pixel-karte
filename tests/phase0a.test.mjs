@@ -113,7 +113,7 @@ test("版は最新番号に一致しスタッフ限定、診断はオーナー�
   assert.equal(SCHEMA_VERSION,Number(files.at(-1).slice(0,4)));
   assert.equal((await request("","/version")).status,401);
   assert.deepEqual(await (await request("staff","/version")).json(),
-    {app_version:"0.6.0",schema_version:SCHEMA_VERSION,features:[]});
+    {app_version:"0.7.0",schema_version:SCHEMA_VERSION,features:[]});
   assert.equal((await request("staff","/diagnostics")).status,403);
   assert.equal((await request("owner","/version","POST",{})).status,405);
   assert.deepEqual(db.prepare("SELECT target_type,result FROM audit_events ORDER BY id").all().map(Object.values),

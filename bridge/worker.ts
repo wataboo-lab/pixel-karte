@@ -16,8 +16,10 @@ type Env = {
   SEARCH_TOKEN:string;
 };
 type Fetch = typeof fetch;
-function transport(binding:Fetcher|undefined,send:Fetch):Fetch {
-  return binding ? (url,init)=>binding.fetch(url,init) : send;
+function transport(binding:Fetcher|undefined,send?:Fetch):Fetch {
+  if (binding) return (url,init)=>binding.fetch(url,init);
+  if (send) return send;
+  throw new Error("Missing service binding");
 }
 type Row = Record<string,unknown>;
 const minute=60000;
@@ -38,25 +40,38 @@ async function request(send:Fetch,origin:string,path:string,key:string,data?:unk
   return await r.json<Row>();
 }
 
-export async function search(req:Request,env:Env,send:Fetch=fetch) {
+export async function search(req:Request,env:Env,send?:Fetch) {
   const reply=(status:number)=>new Response(null,{status});
   if (req.method!=="POST" || new URL(req.url).pathname!=="/search") return reply(404);
   if (!env.SEARCH_TOKEN || req.headers.get("Authorization")!=="Bearer "+env.SEARCH_TOKEN) return reply(403);
   try {
-    const term=field(await body(req,1024),"search",100,true).toLowerCase();
+    const input=await body(req,1024);
+    const term=field(input,"search",100).toLowerCase();
+    const start=input.offset ?? 0;
+    const limit=input.limit ?? 100;
+    if (typeof start!=="number" || !Number.isSafeInteger(start) || start<0) return reply(400);
+    if (typeof limit!=="number" || !Number.isInteger(limit) || limit<1 || limit>5000) return reply(400);
     lineId(env.LINE_ACCOUNT_ID,"check");
-    const matches:Row[]=[];
+    const matches=new Map<string,{item:ReturnType<typeof candidates>[number];added:number}>();
     for (let offset=0;;offset+=100) {
       const query=new URLSearchParams({lineAccountId:env.LINE_ACCOUNT_ID,limit:"100",offset:String(offset)});
       const result=await request(transport(env.HARNESS,send),env.HARNESS_ORIGIN,"/api/friends?"+query,env.STAFF_KEY);
       const page=result.data as Row;
       if (result.success!==true || !Array.isArray(page?.items)) throw new Error("Search");
-      matches.push(...candidates(page.items.filter(row=>typeof row?.displayName==="string" &&
-        row.displayName.toLowerCase().includes(term)),env.LINE_ACCOUNT_ID));
-      if (matches.length>=20 || !page.hasNextPage) break;
+      for (const row of page.items) {
+        if (typeof row?.displayName!=="string" || !row.displayName.toLowerCase().includes(term) ||
+          (input.id!==undefined && row.id!==input.id)) continue;
+        const [item]=candidates([row],env.LINE_ACCOUNT_ID);
+        if (!item) continue;
+        const added=typeof row.createdAt==="number"?row.createdAt:Date.parse(row.createdAt);
+        matches.set(item.id,{item,added:Number.isFinite(added)?added:0});
+      }
+      if (!page.hasNextPage || (input.id!==undefined && matches.size)) break;
       if (page.items.length!==100 || offset>=4900) throw new Error("Incomplete search");
     }
-    return json({items:matches.slice(0,20)},{headers:{"Cache-Control":"no-store"}});
+    const ordered=[...matches.values()].sort((left,right)=>right.added-left.added);
+    return json({items:ordered.slice(start,start+limit).map(entry=>entry.item),hasNextPage:ordered.length>start+limit},
+      {headers:{"Cache-Control":"no-store"}});
   } catch(e) {return reply(e instanceof Response?400:502);}
 }
 
@@ -104,7 +119,7 @@ async function project(r:Row,account:string,formId?:string) {
     source_status:status,source_updated_at:new Date(revision).toISOString()}};
 }
 
-export async function poll(env:Env,send:Fetch=fetch,now=Date.now()) {
+export async function poll(env:Env,send?:Fetch,now=Date.now()) {
   const sql=(q:string,...args:unknown[])=>env.STATE.prepare(q).bind(...args);
   const harness=transport(env.HARNESS,send);
   const pixel=(path:string,data:unknown)=>request(transport(env.PIXEL,send),env.PIXEL_ORIGIN,"/api/v1/agent"+path,env.PIXEL_TOKEN,data);

@@ -142,11 +142,11 @@ test("フォーム対応表・未紐付け・トークン交換時の冪等性�
 });
 test("フォローは明示作成・承認・限定取得・一度だけの報告、未報告の再配布なし",async t=>{
   const {call,flag,issue,settings,link,one}=fixture(t);
+  await flag("line",true);
   await link();
   const {id:visit_id}=await call("/customers/1/visits","POST",{visited_at:"2026-12-01T09:00Z",courses:["架空施術"],memo:"架空の非公開メモ"},201);
   const draft={visit_id,kind:"thanks"};
   const create=(status=201)=>call("/followups","POST",draft,status);
-  await flag("line",true);
   await create(403);
   await flag("followup",true);
   assert.equal((await call("/followups?visit_id="+visit_id)).items.length,0);
@@ -190,7 +190,8 @@ test("復旧時は署名鍵を再発行し、古い世代の取得済み指示�
     INSERT INTO webhook_generation VALUES(1,'public-generation',1);
     INSERT INTO webhook_events(event_key,event_type,friend_id,occurred_at) VALUES('sample','friend_add','fake-friend',CURRENT_TIMESTAMP);
     INSERT INTO visits(customer_id,visited_at,course,memo) VALUES(1,CURRENT_TIMESTAMP,'架空','');
-    INSERT INTO customer_links(customer_id,source_system,external_id,method,linked_by) VALUES(1,'l-harness','fake-friend','manual',1);
+    INSERT INTO customer_links(customer_id,source_system,external_id,method,linked_by,line_display_name,line_picture_url)
+      VALUES(1,'l-harness','fake-friend','manual',1,'架空表示','https://profile.line-scdn.net/example');
     INSERT INTO followups(visit_id,link_id,kind,message,scheduled_at,created_by,approved_by) VALUES(1,1,'thanks','架空',CURRENT_TIMESTAMP,1,1);`;
   for (const name of ["old","new"]) {
     writeFileSync(path(name),initial+(name==="old"?"":"UPDATE followups SET claimed_at=CURRENT_TIMESTAMP;DELETE FROM webhook_events;"));
@@ -202,6 +203,7 @@ test("復旧時は署名鍵を再発行し、古い世代の取得済み指示�
   for (const table of ["webhook_generation","webhook_events"])
     assert.equal(restored.prepare("SELECT count(*) n FROM "+table).get().n,0);
   assert.ok(restored.prepare("SELECT claimed_at FROM followups").get().claimed_at);
+  assert.equal(restored.prepare("SELECT line_display_name FROM customer_links").get().line_display_name,"架空表示");
   assert.equal(restored.prepare("SELECT sum(enabled) n FROM feature_flags WHERE key IN ('line','followup')").get().n,0);
   assert.equal(restored.prepare("SELECT count(*) n FROM followup_templates").get().n,2);
 });
@@ -309,6 +311,7 @@ async function bridgeFixture(t) {
     return Response.json({success:true,data:forms.filter(r=>r.formId===match[1])});
   }
   const now=Date.now();
+  config.BRIDGE={fetch:(url,init)=>search(new Request(url,init),env,send)};
   return {...f,env,config,state,bookings,forms,sent,calls,id,send,
     tick:(minutes=0,fetch=send)=>poll(env,fetch,now+minutes*60000)};
 }
@@ -331,6 +334,94 @@ test("LINE検索はサービス経由で次ページも絞り込み、検索語�
   assert.deepEqual(offsets,[0,100]);
 });
 
+test("0015は既存の紐付けを保ち、表示名・アイコンは未設定にする",t=>{
+  const db=new DatabaseSync(":memory:");
+  t.after(()=>db.close());
+  const migration=readFileSync("migrations/0015_line_profile.sql","utf8");
+  db.exec(base.replace(migration,"") + `INSERT INTO customer_links(customer_id,source_system,external_id,method,linked_by)
+    VALUES(1,'l-harness','lh:test-shop:fiction','approved',1);`);
+  const before=db.prepare("SELECT * FROM customer_links").get();
+  db.exec(migration);
+  assert.deepEqual({...db.prepare("SELECT * FROM customer_links").get()},{...before,line_display_name:null,line_picture_url:null});
+});
+
+test("友だち追加順に全ページを統合し、紐付け済みを除いて50件ずつ返す",async t=>{
+  const {call,env,db}=await bridgeFixture(t);
+  const offsets=[];
+  const rows=Array.from({length:152},(_,index)=>({...profile,...extra,id:`sample-${index}`,
+    createdAt:new Date(1700000000000+index*1000).toISOString(),displayName:index===1?"架空対象":"架空",
+    pictureUrl:index===150?"https://obs.line-scdn.net/sample":"https://profile.line-scdn.net.invalid/sample"}));
+  env.HARNESS={fetch:url=>{
+    const offset=Number(new URL(url).searchParams.get("offset"));
+    offsets.push(offset);
+    return Response.json({success:true,data:{items:rows.slice(offset,offset+100),hasNextPage:offset===0}});
+  }};
+  await call("/customer_links","POST",{source_system:"l-harness",customer_id:1,external_id:`lh:${account}:sample-151`},201);
+  const seen=[];
+  let offset=0;
+  do {
+    const page=await call("/line/search","POST",{offset});
+    assert.equal(page.items.length,page.nextOffset===null?1:50);
+    seen.push(...page.items);
+    offset=page.nextOffset;
+  } while (offset!==null);
+  assert.deepEqual(seen.map(item=>item.id),rows.slice(0,-1).reverse().map(item=>item.id));
+  assert.deepEqual(seen[0],{...profile,id:"sample-150",displayName:"架空",pictureUrl:"https://obs.line-scdn.net/sample"});
+  assert.equal(seen[1].pictureUrl,null);
+  assert.deepEqual((await call("/line/search","POST",{search:"対象"})).items,[seen.at(-2)]);
+  db.exec(`WITH RECURSIVE sequence(id) AS (SELECT 2 UNION ALL SELECT id+1 FROM sequence WHERE id<102)
+    INSERT INTO customers(id,name,kana,phone,email,address,memo) SELECT id,'架空','','','','','' FROM sequence;
+    INSERT INTO customer_links(customer_id,source_system,external_id,method,linked_by)
+      SELECT id,'l-harness','lh:test-shop:sample-'||(152-id),'manual',1 FROM customers WHERE id>1;`);
+  offsets.length=0;
+  const last=await call("/line/search","POST",{});
+  assert.deepEqual(last.items,seen.slice(-50));
+  assert.equal(last.nextOffset,null);
+  assert.deepEqual(offsets,[0,100]);
+});
+
+test("一覧選択は下書き不要。再照合・競合・連携停止・解除・再表示と監査を確認",async t=>{
+  const {call,flag,db,one,config,env}=await bridgeFixture(t);
+  db.exec("INSERT INTO customers(name,kana,phone,email,address,memo) VALUES('架空二','','','','','')");
+  await flag("drafts",false);
+  const data={...profile,customer_id:1,search:"架空"};
+  const list=()=>call("/line/search","POST",{});
+  const details=async()=> (await call("/customer_links?customer_id=1")).items;
+  assert.deepEqual((await list()).items,[profile]);
+  for (const change of [{displayName:"旧名"},{pictureUrl:null},{lineAccountId:"other"},{id:"missing"}])
+    assert.match((await call("/line/link","POST",{...data,...change},409)).error,/再取得/);
+  const {id}=await call("/line/link","POST",data,201);
+  assert.equal(one("SELECT external_id FROM customer_links").external_id,external_id);
+  assert.equal(one("SELECT count(*) n FROM drafts").n,0);
+  assert.deepEqual((await list()).items,[]);
+  await call("/line/link","POST",{...data,customer_id:2},409,"owner");
+  await flag("line",false);
+  const [saved]=await details();
+  assert.equal(saved.line_display_name,profile.displayName);
+  assert.equal(saved.line_picture_url,profile.pictureUrl);
+  await call("/line/search","POST",{},403);
+  await call("/line/link","POST",data,403);
+  await call("/customer_links/"+id,"DELETE",undefined,403);
+  await call("/customer_links","POST",{customer_id:2,source_system:"l-harness",external_id:"fake"},403);
+  await flag("line",true);
+  await call("/customer_links/"+id,"DELETE");
+  assert.deepEqual(await details(),[]);
+  assert.deepEqual((await list()).items,[profile]);
+  for (const action of ["link","unlink"]) {
+    const record=one(`SELECT * FROM audit_events WHERE action='${action}' AND result='ok' AND target_type='customer_links'`);
+    assert.equal(record.actor_id,2);
+    assert.equal(record.customer_id,1);
+    assert.ok(record.occurred_at);
+  }
+  assert.doesNotMatch(JSON.stringify(db.prepare("SELECT * FROM audit_events").all()),/架空|line-scdn/);
+  const owner=await call("/line/link","POST",data,201,"owner");
+  await call("/customer_links/"+owner.id,"DELETE",undefined,200,"owner");
+  delete config.BRIDGE;
+  await call("/line/search","POST",{},404);
+  config.BRIDGE={fetch:(url,init)=>search(new Request(url,init),env)};
+  await call("/line/search","POST",{},502);
+});
+
 test("送信停止時は取得せず、予約とフォームはサービス経由で巡回する",async t=>{
   const {env,tick,calls,send}=await bridgeFixture(t);
   env.DISABLE_SEND="true";
@@ -343,15 +434,14 @@ test("送信停止時は取得せず、予約とフォームはサービス経�
   assert.ok(!paths.includes("/api/v1/agent/followups/claim"));
 });
 
-test("LINE検索は共有資格必須、20件・4項目、再照合とスタッフ承認まで未紐付け",async t=>{
+test("LINE候補は共有資格必須、4項目・重複排除、従来の提案はスタッフ承認まで未紐付け",async t=>{
   const {call,one,env,config,send,flag}=await bridgeFixture(t);
   const query={search:"架空"};
   const req=new Request(config.LINE_BRIDGE_ORIGIN+"/search",{method:"POST"});
   assert.equal((await search(req,env,send)).status,403);
-  t.mock.method(globalThis,"fetch",(url,init)=>search(new Request(url,init),env,send));
   assert.equal((await call("/customer_links?customer_id=1")).lineSearch,true);
   const {items}=await call("/line/search","POST",query);
-  assert.deepEqual(items,Array(20).fill(profile));
+  assert.deepEqual(items,[profile]);
   const proposal={...query,...profile,customer_id:1,idempotency_key:crypto.randomUUID()};
   await call("/line/propose","POST",{...proposal,id:"other"},409);
   const {id}=await call("/line/propose","POST",proposal,201);

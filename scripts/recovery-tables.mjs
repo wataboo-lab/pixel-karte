@@ -12,7 +12,7 @@ export const recoveryTables = {
   drafts:{mode:"restore",sequence:true,since:11},
   tasks:{mode:"restore",sequence:true,since:11},
   reservations:{mode:"restore",sequence:true,since:12},
-  customer_links:{mode:"restore",sequence:true,since:12},
+  customer_links:{mode:"restore",sequence:true,since:12,reason:"0015のLINE表示名・アイコンURLを含む全列を保持し、解除を再適用"},
   webhook_events:{mode:"restore",since:13},
   webhook_totals:{mode:"restore",since:13},
   line_settings:{mode:"restore",since:13},

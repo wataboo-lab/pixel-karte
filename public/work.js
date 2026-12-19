@@ -233,47 +233,76 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     const external=input(box,"外部ID（空白なし、200文字以内）",data.external_id,"text");
     return ()=>({source_system:system.value,external_id:external.value});
   }
-  function linePicker(customer_id) {
-    const sheet=el("div"),results=el("div");
-    const name=input(sheet,"LINEの表示名","","search");
+  function lineProfile(displayName,pictureUrl,...controls) {
+    const profile=el("div","","line-profile");
+    if (pictureUrl && /^https:\/\/(?:profile|obs)\.line-scdn\.net\//i.test(pictureUrl)) {
+      const icon=el("img");
+      icon.alt="";
+      icon.width=icon.height=36;
+      icon.referrerPolicy="no-referrer";
+      icon.onerror=()=>{icon.hidden=true;};
+      icon.src=pictureUrl;
+      profile.append(icon);
+    }
+    profile.append(el("span",displayName),...controls);
+    return profile;
+  }
+  async function linePicker(customer_id) {
+    const sheet=el("div"),results=el("div"),footer=el("div");
+    const warning="表示名やアイコンだけで判断せず、ご本人に確認してください。判断できない場合は閉じてください。";
+    const name=input(sheet,"名前で絞り込む","","search");
     name.maxLength=100;
-    name.oninput=()=>results.replaceChildren();
-    sheet.append(action("名前で検索",async()=>{
+    name.autocomplete="off";
+    let revision=0;
+    name.oninput=()=>{revision++;results.replaceChildren();footer.replaceChildren();};
+    async function load(offset=0) {
+      const current=++revision;
       const search=name.value.trim();
-      results.replaceChildren();
-      if (!search) return results.append(el("p","表示名を入力してください。"));
-      const {items}=await api("/line/search","POST",{search});
-      if (name.value.trim()!==search) return;
-      if (!items.length) results.append(el("p","候補がありません。"));
+      if (!offset) results.replaceChildren();
+      footer.replaceChildren(el("p","読み込み中…"));
+      let page;
+      try {page=await api("/line/search","POST",{search,offset});}
+      finally {if (current===revision) footer.replaceChildren();}
+      if (current!==revision || !body.contains(sheet)) return;
+      const {items,nextOffset}=page;
+      if (!offset && !items.length) results.append(el("p","紐付けできるLINE友だちがいません"));
       for (const item of items) {
-        const idempotency_key=crypto.randomUUID();
-        const pick=action("提案を作成",async()=>{
-          if (!confirm("「"+item.displayName+"」の本人確認はできましたか？ 紐付け提案を下書きに保存します。")) return;
-          await api("/line/propose","POST",{customer_id,search,idempotency_key,id:item.id,
-            lineAccountId:item.lineAccountId,displayName:item.displayName});
-          open(el("p","紐付け提案を保存しました。下書きで確認し、承認してください。"));
-          await count();
+        const pick=action("選択",()=>{
+          const scroll=modal.scrollTop;
+          open(el("h3","この人を紐付けますか？"),lineProfile(item.displayName,item.pictureUrl),el("p",warning),
+            row(action("一覧に戻る",()=>{open(sheet);modal.scrollTop=scroll;}),
+              action("一覧を再取得",()=>{open(sheet);return load();}),action("紐付ける",async()=>{
+              await api("/line/link","POST",{...item,customer_id,search});
+              close();
+              await refresh();
+            },"primary")));
         });
-        const icon=el("img");
-        icon.alt="";
-        icon.width=icon.height=36;
-        icon.referrerPolicy="no-referrer";
-        if (item.pictureUrl) icon.src=item.pictureUrl;
-        else icon.hidden=true;
-        results.append(row(icon,el("span",item.displayName),pick));
+        results.append(lineProfile(item.displayName,item.pictureUrl,pick));
       }
-    }),el("p","表示名やアイコンだけで判断せず、ご本人に確認してください。判断できない場合は閉じてください。"),results);
+      if (nextOffset!=null) footer.append(action("もっと見る",()=>load(nextOffset)));
+    }
+    sheet.append(action("絞り込む",()=>load()),el("p",warning),results,footer);
     open(sheet);
-    name.focus();
+    await load();
   }
   async function customerWork(box,id) {
     if (flags.customer_links) {
       const {items,lineSearch}=await api("/customer_links?customer_id="+id);
-      if (lineSearch && flags.line && flags.drafts && !items.some(link=>link.source_system==="l-harness"))
+      const line=items.find(link=>link.source_system==="l-harness");
+      if (lineSearch && flags.line && !line)
         box.append(action("LINEと紐付ける",()=>linePicker(id)));
+      if (line) {
+        const profile=lineProfile(line.line_display_name || line.masked_id,line.line_picture_url);
+        if (flags.line) profile.append(action("紐付けを解除",async()=>{
+          if (!confirm("このLINE友だちとの紐付けを解除しますか？")) return;
+          await api("/customer_links/"+line.id,"DELETE");
+          await refresh();
+        }));
+        box.append(el("small",line.line_display_name?"LINE（紐付け時の表示名）":"LINE（紐付け済み）"),profile);
+      }
       const area=el("details");
       area.append(el("summary","顧客紐付け "+items.length+"件"));
-      for (const link of items) area.append(row(el("span",link.source_system+" "+link.masked_id+" ・ "+(link.method==="manual"?"手入力":"承認済み")),
+      for (const link of items) if (link!==line) area.append(row(el("span",link.source_system+" "+link.masked_id+" ・ "+(link.method==="manual"?"手入力":"承認済み")),
         button("解除",async()=>{
           if (!confirm("この紐付けを解除しますか？")) return;
           await api("/customer_links/"+link.id,"DELETE");

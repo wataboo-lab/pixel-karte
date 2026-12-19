@@ -5,13 +5,16 @@ export function lineId(account:unknown,id:unknown) {
   return "lh:"+account+":"+id;
 }
 
+export function lineIcon(value:unknown) {
+  return typeof value==="string" && value.length<=2048 && /^https:\/\/(?:profile|obs)\.line-scdn\.net\/[^\s\x00-\x1f]*$/i.test(value)?value:null;
+}
+
 export function candidates(rows:unknown,account?:string) {
   if (!Array.isArray(rows)) throw new Error("Invalid list");
   return rows.filter(r=>r && (!account || r.lineAccountId===account) &&
     typeof r.displayName==="string" && r.displayName.trim() && r.displayName.length<=120)
-    .slice(0,20).map(({id,lineAccountId,displayName,pictureUrl})=>{
+    .map(({id,lineAccountId,displayName,pictureUrl})=>{
       lineId(lineAccountId,id);
-      const icon=typeof pictureUrl==="string" && /^https:\/\/(?:profile|obs)\.line-scdn\.net\//i.test(pictureUrl);
-      return {id,lineAccountId,displayName,pictureUrl:icon?pictureUrl:null};
+      return {id,lineAccountId,displayName,pictureUrl:lineIcon(pictureUrl)};
     });
 }
