@@ -16,6 +16,7 @@ export const recoveryTables = {
   webhook_events:{mode:"restore",since:13},
   webhook_totals:{mode:"restore",since:13},
   line_settings:{mode:"restore",since:13},
+  line_bridge_status:{mode:"discard",since:14,reason:"再巡回で更新する"},
   followup_templates:{mode:"restore",since:13},
   followups:{mode:"restore",since:13,sequence:true},
   webhook_generation:{mode:"discard",since:13,reason:"署名鍵を再発行する"},

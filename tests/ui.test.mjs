@@ -420,6 +420,7 @@ test("LINE連携の設定に接続・未処理・今月の通数と無料枠の�
   context.fetch=async path=>{
     assert.equal(path,"/api/v1/line");
     return Response.json({connected:true,issued:true,pending:3,last_received:"2026-12-01 01:00:00",sent:175,unsent:5,
+      bridge:[{job:"thanks",pending:2,state:"stopped",reported_at:"2026-12-01 01:00:00",stale:1}],
       mapping:{question:"key_1"},care:{},templates:{thanks:"架空のお礼",reminder:"架空の案内"}});
   };
   select("line-settings");
@@ -427,6 +428,7 @@ test("LINE連携の設定に接続・未処理・今月の通数と無料枠の�
   const strings=n=>[n.textContent,...n.children.flatMap(strings)];
   const text=strings(get("#line-settings")).join(" ");
   assert.equal(get("#error").textContent,"");
+  assert.match(text,/LINEブリッジ.*予約　未報告.*お礼　未処理 2件.*送信停止・要照合.*報告が途絶えています.*自動再送はしません/s);
   assert.match(text,/接続中.*署名鍵を交換.*未処理の通知　3件.*今月の送信済み　175件.*承認済み未送信　5件.*無料枠（月200通）/s);
 });
 

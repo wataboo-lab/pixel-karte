@@ -1,8 +1,8 @@
 name = "pixel-karte-line-bridge"
 main = "worker.ts"
 compatibility_date = "2026-12-01"
-# Secrets: STAFF_KEY, RESERVATION_KEY, FORM_KEY, SEND_KEY, PIXEL_TOKEN, SEARCH_TOKEN
-# Store settings: LINE_ACCOUNT_ID, HARNESS_ORIGIN, PIXEL_ORIGIN
+# Secrets: STAFF_KEY, OWNER_KEY, PIXEL_TOKEN, SEARCH_TOKEN
+# Store settings: LINE_ACCOUNT_ID, FORM_IDS, HARNESS_ORIGIN, PIXEL_ORIGIN
 [triggers]
 crons = ["*/5 * * * *"]
 

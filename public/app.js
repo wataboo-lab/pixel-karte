@@ -1102,6 +1102,7 @@ async function lineSettings() {
     await api("/line","PUT",data);
     saved=JSON.stringify(data);
   });
+  box.append(el("h3","直接Webhook"));
   const state=el("p",info.connected?"接続中":"未接続");
   box.append(row(state,button(info.issued?"署名鍵を交換":"署名鍵を発行",async()=>{
     if (!featureFlags.line) throw Error("オプション設定でLINE連携をオンにしてください。");
@@ -1117,6 +1118,17 @@ async function lineSettings() {
   })),el("small","受信にはLINE連携・下書き・顧客紐付けと署名鍵の設定が必要です。"),
     el("p","最終取得日時　"+(info.last_received?format(info.last_received.replace(" ","T")+"Z"):"未取得")),
     el("p","未処理の通知　"+info.pending+"件"));
+  box.append(el("h3","LINEブリッジ"));
+  const states={ok:"正常",disabled:"無効",retry:"再確認待ち",stopped:"送信停止・要照合",reporting:"送信済み・報告待ち"};
+  for (const [job,label] of [["reservations","予約"],["forms","フォーム"],["thanks","お礼"]]) {
+    const report=info.bridge?.find(r=>r.job===job);
+    if (!report) {box.append(el("p",label+"　未報告"));continue;}
+    const {pending,state,reported_at,stale}=report;
+    box.append(el("p",label+"　未処理 "+pending+"件　"+states[state]+"　最終報告 "+
+      format(reported_at.replace(" ","T")+"Z")+(stale?"（報告が途絶えています）":""),
+      stale || state==="stopped" || state==="retry"?"error":""));
+    if (state==="stopped") box.append(el("small","指示と送信履歴を照合してください。自動再送はしません。"));
+  }
   box.append(el("h3","送信指示"),el("p","今月の送信済み　"+info.sent+"件　／　承認済み未送信　"+info.unsent+"件"));
   if (info.sent+info.unsent>=180) box.append(el("p","無料枠（月200通）に近づいています。ほかの配信も含め、残り通数を確認してください。","error"));
   function add(k="",v="") {
