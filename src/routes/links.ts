@@ -10,14 +10,15 @@ export function external(data:Body) {
   return {source_system,external_id};
 }
 export const linkConflict="紐付けが競合しています。登録内容を確認してください。";
-export async function links(ctx:Context,id:number|null) {
+export async function links(ctx:Context,id:number|null,configured=false) {
   const {db,sql,user,method,url,req}=ctx;
   const actor=staffActor(user.id);
   if (!id && method==="GET") {
     const customer=positive(Number(url.searchParams.get("customer_id")));
     const [rows]=await db.batch([sql(`SELECT id,source_system,'…'||CASE WHEN length(external_id)>4 THEN substr(external_id,-4) ELSE '' END masked_id,method,linked_at
       FROM customer_links WHERE customer_id=? ORDER BY source_system`,customer),audit(db,actor,"list","customer_links",{customer})]);
-    return json({items:rows.results});
+    const lineSearch=configured && !!await sql("SELECT 1 FROM feature_flags WHERE key='line' AND enabled=1").first();
+    return json({items:rows.results,...lineSearch?{lineSearch}:{} });
   }
   if (id && method==="DELETE") {
     const [result]=await db.batch([sql("DELETE FROM customer_links WHERE id=? RETURNING id",id),

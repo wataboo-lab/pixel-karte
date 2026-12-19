@@ -233,9 +233,44 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     const external=input(box,"外部ID（空白なし、200文字以内）",data.external_id,"text");
     return ()=>({source_system:system.value,external_id:external.value});
   }
+  function linePicker(customer_id) {
+    const sheet=el("div"),results=el("div");
+    const name=input(sheet,"LINEの表示名","","search");
+    name.maxLength=100;
+    name.oninput=()=>results.replaceChildren();
+    sheet.append(action("名前で検索",async()=>{
+      const search=name.value.trim();
+      results.replaceChildren();
+      if (!search) return results.append(el("p","表示名を入力してください。"));
+      const {items}=await api("/line/search","POST",{search});
+      if (name.value.trim()!==search) return;
+      if (!items.length) results.append(el("p","候補がありません。"));
+      for (const item of items) {
+        const idempotency_key=crypto.randomUUID();
+        const pick=action("提案を作成",async()=>{
+          if (!confirm("「"+item.displayName+"」の本人確認はできましたか？ 紐付け提案を下書きに保存します。")) return;
+          await api("/line/propose","POST",{customer_id,search,idempotency_key,id:item.id,
+            lineAccountId:item.lineAccountId,displayName:item.displayName});
+          open(el("p","紐付け提案を保存しました。下書きで確認し、承認してください。"));
+          await count();
+        });
+        const icon=el("img");
+        icon.alt="";
+        icon.width=icon.height=36;
+        icon.referrerPolicy="no-referrer";
+        if (item.pictureUrl) icon.src=item.pictureUrl;
+        else icon.hidden=true;
+        results.append(row(icon,el("span",item.displayName),pick));
+      }
+    }),el("p","表示名やアイコンだけで判断せず、ご本人に確認してください。判断できない場合は閉じてください。"),results);
+    open(sheet);
+    name.focus();
+  }
   async function customerWork(box,id) {
     if (flags.customer_links) {
-      const {items}=await api("/customer_links?customer_id="+id);
+      const {items,lineSearch}=await api("/customer_links?customer_id="+id);
+      if (lineSearch && flags.line && flags.drafts && !items.some(link=>link.source_system==="l-harness"))
+        box.append(action("LINEと紐付ける",()=>linePicker(id)));
       const area=el("details");
       area.append(el("summary","顧客紐付け "+items.length+"件"));
       for (const link of items) area.append(row(el("span",link.source_system+" "+link.masked_id+" ・ "+(link.method==="manual"?"手入力":"承認済み")),
@@ -306,6 +341,7 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
         } else box.append(el("p","LINE　最終通知 "+format(d.line_at)));
       }
       else box.append(el("small",sources[d.source]+" ・ "+(d.token_id?"トークン "+d.token_id:"スタッフ "+d.created_by)+" ・ "+stamp(d.created_at)));
+      if (d.source==="form" && d.original?.friend_name) box.append(el("p","LINE表示名　"+d.original.friend_name));
       if (d.original && kind!=="link" && kind!=="reservation") {
         const original=el("details");
         original.append(el("summary","投入時の原文"),el("pre",JSON.stringify(d.original,null,2)));
@@ -328,6 +364,10 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
       box.append(el("p",[content.name,content.phone].filter(Boolean).join("　")),
         el("small","顧客を選んで承認すると仮予約になります。確定は予約台帳で行ってください。"));
       read=await bookingInputs(box,content,today());
+    } else if (kind==="link" && d.original?.line_name) {
+      box.append(el("p","LINE表示名　"+d.original.line_name+"　ID末尾 …"+content.external_id.slice(-4)),
+        el("small","ご本人と紐付け先を確認してから承認してください。"));
+      read=()=>content;
     } else if (kind==="link" && d.source==="webhook") {
       box.append(el("p","本人と名前を確認し、紐付ける顧客を選んでください。新規の場合は先に顧客を登録してください。"));
       read=()=>content;
@@ -471,13 +511,14 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
     box.append(row(el("h3","エージェント用トークン"),action("一覧・失効 →",load,"plain")),fields,tokens);
     const name=input(fields,"用途名","","text");
     const days=input(fields,"有効期限","30","select",[["30","30日"],["90","90日"],["","無期限"]]);
+    const bridge=flags.line?input(fields,"資格の種類","agent","select",[["agent","通常"],["bridge","LINEブリッジ専用"]]):null;
     const send=flags.line && flags.followup?input(fields,"承認済みフォローの取得・結果報告","no","select",[["no","許可しない"],["yes","許可する"]]):null;
-    trackSettings(settings,()=>!!name.value || days.value!=="30" || send?.value==="yes",()=>{name.value=""; days.value="30";if(send) send.value="no";});
+    trackSettings(settings,()=>!!name.value || days.value!=="30" || bridge?.value==="bridge" || send?.value==="yes",()=>{name.value=""; days.value="30";if(bridge) bridge.value="agent";if(send) send.value="no";});
     async function load() {
       const {items}=await api("/agent-tokens");
       tokens.replaceChildren();
       if (!items.length) tokens.append(el("p","発行済みのトークンはありません。"));
-      for(const t of items) tokens.append(row(el("small",t.name+" #"+t.id+"　"+(t.scope?t.scope.includes("followups:deliver")?"フォロー取得可　":"":"権限なし・再発行が必要　")+
+      for(const t of items) tokens.append(row(el("small",t.name+" #"+t.id+"　"+(t.scope?.includes("line:bridge")?"LINEブリッジ専用　":"")+(t.scope?t.scope.includes("followups:deliver")?"フォロー取得可　":"":"権限なし・再発行が必要　")+
         "期限 "+(t.expires_at?stamp(t.expires_at):"なし")+"　最終使用 "+stamp(t.last_used_at)),
         action("失効",async()=>{if (confirm("このトークンを失効しますか？")) {await api("/agent-tokens/"+t.id,"DELETE");await load();}})));
     }
@@ -485,10 +526,11 @@ export function workScreens({el,row,button,api,owner,actor,format,featureFlags:f
       let result;
       settings.inert=true;
       try {
-        result=await api("/agent-tokens","POST",{name:name.value,followup:send?.value==="yes",expires_days:Number(days.value)||null});
+        result=await api("/agent-tokens","POST",{name:name.value,bridge:bridge?.value==="bridge",followup:send?.value==="yes",expires_days:Number(days.value)||null});
       } finally { settings.inert=false; }
       name.value="";
       days.value="30";
+      if (bridge) bridge.value="agent";
       if (send) send.value="no";
       if (document.hidden) {
         await load();

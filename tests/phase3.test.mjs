@@ -11,7 +11,7 @@ const base=readdirSync("migrations").sort().map(f=>readFileSync("migrations/"+f,
   readFileSync("tests/staff.sql","utf8")+`
   UPDATE store_identity SET id='test';
   INSERT INTO customers(name,kana,phone,email,address,memo) VALUES('架空一','カクウ','000-1234','','','以前');`;
-function fixture(t) {
+function fixture(t,config={}) {
   const LINE_WEBHOOK_MASTER=randomBytes(32).toString("hex");
   const db=new DatabaseSync(":memory:");
   t.after(()=>db.close());
@@ -31,7 +31,7 @@ function fixture(t) {
     const headers={Origin:"http://localhost","X-Karte":"1","Content-Type":"application/json"};
     if (user.startsWith("pk_agent_")) {headers.Authorization="Bearer "+user;user="";}
     return worker.fetch(new Request("http://localhost/api/v1"+path,{method,headers,body:JSON.stringify(data)}),
-      {DB,LINE_WEBHOOK_MASTER,DEV_USER_EMAIL:user && user+"@example.test"});
+      {DB,LINE_WEBHOOK_MASTER,...config,DEV_USER_EMAIL:user && user+"@example.test"});
   };
   async function call(path,method,data,expected=200,user) {
     const r=await raw(path,method,data,user);
@@ -249,4 +249,206 @@ test("表示名はfriendNameや入れ子でも拾い、項目名は入れ子ま�
   await hook(key,{event_type:"message.received",event_id:"nested",data:{friendId:"other-friend",
     friend:{displayName:"架空次郎"},message:{type:"text",text:"FAKE-BODY"}}});
   assert.equal(JSON.parse(one("SELECT content FROM drafts WHERE id=2").content).display_name,"架空次郎");
+});
+
+import {poll,search} from "../bridge/worker.ts";
+
+const fakeKey=()=>randomBytes(32).toString("hex");
+const account="test-shop",friendId="fiction",external_id="lh:"+account+":"+friendId;
+const profile={id:friendId,lineAccountId:account,displayName:"架空表示",pictureUrl:"https://profile.line-scdn.net/example"};
+const extra={lineUserId:"unused",tags:["unused"],statusMessage:"unused",message:"FAKE-BODY",replyToken:"FAKE-REPLY"};
+async function bridgeFixture(t) {
+  const state=new DatabaseSync(":memory:");
+  t.after(()=>state.close());
+  state.exec(readFileSync("bridge/migrations/0001_state.sql","utf8"));
+  const config={LINE_BRIDGE_ORIGIN:"https://bridge.invalid",LINE_SEARCH_TOKEN:fakeKey()};
+  const f=fixture(t,config);
+  await f.flag("line",true);
+  await f.flag("followup",true);
+  const {id,token}=await f.call("/agent-tokens","POST",{name:"架空",bridge:true,followup:true},201,"owner");
+  const env={
+    STAFF_KEY:fakeKey(),RESERVATION_KEY:fakeKey(),FORM_KEY:fakeKey(),SEND_KEY:fakeKey(),
+    HARNESS_ORIGIN:"https://harness.invalid",PIXEL_ORIGIN:"https://pixel.invalid",
+    SEARCH_TOKEN:config.LINE_SEARCH_TOKEN,PIXEL_TOKEN:token,LINE_ACCOUNT_ID:account
+  };
+  env.STATE={prepare:q=>({bind:(...a)=>{
+    const s=state.prepare(q);
+    return {first:()=>s.get(...a),all:()=>({results:s.all(...a)}),run:()=>s.run(...a)};
+  }})};
+  const bookings=[],forms=[],sent=[],calls=[];
+  async function send(url,init) {
+    const {origin,pathname,searchParams}=new URL(url);
+    calls.push({pathname,body:init.body});
+    if (origin===env.PIXEL_ORIGIN) {
+      return worker.fetch(new Request("http://localhost"+pathname,init),{DB:f.DB});
+    }
+    assert.equal(origin,env.HARNESS_ORIGIN);
+    const key={"/api/friends":"STAFF_KEY","/api/reservations":"RESERVATION_KEY","/api/forms/responses":"FORM_KEY","/api/messages/send":"SEND_KEY"}[pathname];
+    assert.ok(key && init.headers.Authorization==="Bearer "+env[key]);
+    if (pathname==="/api/messages/send") {
+      sent.push(JSON.parse(init.body));
+      return Response.json({sent:true});
+    }
+    assert.equal(searchParams.get("lineAccountId"),account);
+    if (pathname==="/api/friends") {
+      assert.equal(searchParams.get("search"),"架空");
+      assert.equal(searchParams.get("limit"),"20");
+      return Response.json({items:[{...profile,lineAccountId:"other"},...Array(24).fill({...profile,...extra})]});
+    }
+    return Response.json({items:pathname==="/api/reservations"?bookings:forms});
+  }
+  const now=Date.now();
+  return {...f,env,config,state,bookings,forms,sent,calls,id,send,
+    tick:(minutes=0,fetch=send)=>poll(env,fetch,now+minutes*60000)};
+}
+
+test("LINE検索は共有資格必須、20件・4項目、再照合とスタッフ承認まで未紐付け",async t=>{
+  const {call,one,env,config,send,flag}=await bridgeFixture(t);
+  const query={search:"架空"};
+  const req=new Request(config.LINE_BRIDGE_ORIGIN+"/search",{method:"POST"});
+  assert.equal((await search(req,env,send)).status,403);
+  t.mock.method(globalThis,"fetch",(url,init)=>search(new Request(url,init),env,send));
+  assert.equal((await call("/customer_links?customer_id=1")).lineSearch,true);
+  const {items}=await call("/line/search","POST",query);
+  assert.deepEqual(items,Array(20).fill(profile));
+  const proposal={...query,...profile,customer_id:1,idempotency_key:crypto.randomUUID()};
+  await call("/line/propose","POST",{...proposal,id:"other"},409);
+  const {id}=await call("/line/propose","POST",proposal,201);
+  assert.equal(one("SELECT count(*) n FROM customer_links").n,0);
+  const d=await call("/drafts/"+id);
+  assert.equal(d.original.line_name,profile.displayName);
+  await flag("line",false);
+  await call("/line/search","POST",query,403);
+  await call("/line/propose","POST",proposal,403);
+  await call("/drafts/"+id,"POST",{version:1,action:"approve"},403);
+  await flag("line",true);
+  await call("/drafts/"+id,"POST",{version:1,action:"approve"});
+  assert.equal(one("SELECT external_id FROM customer_links").external_id,external_id);
+  delete config.LINE_SEARCH_TOKEN;
+  assert.ok(!(await call("/customer_links?customer_id=1")).lineSearch);
+  await call("/line/search","POST",query,404);
+});
+
+const booking={...extra,id:"booking",lineAccountId:account,friendId,status:"confirmed",menu:"架空施術",
+  startsAt:"2099-02-01T09:00:00Z",endsAt:"2099-02-01T10:00:00Z",updatedAt:"2026-12-01T00:00:00Z"};
+test("予約と回答は再巡回・受領応答消失でも一件、表示名と回答の振分け、取消と古い更新の抑止",async t=>{
+  const {call,bookings,forms,tick,state,calls,db,one,send}=await bridgeFixture(t);
+  await call("/customer_links","POST",{source_system:"l-harness",customer_id:1,external_id},201);
+  await call("/line","PUT",{mapping:{q:"request"}},200,"owner");
+  bookings.push(booking);
+  forms.push({...extra,id:"answer",formId:"form",friendName:"架空表示",lineAccountId:account,friendId,
+    answers:{q:"架空の希望",reply_token:extra.replyToken,message:extra.message}});
+  await tick(0,async(url,init)=>{
+    const r=await send(url,init);
+    if (/\/(forms|drafts)$/.test(url)) throw new Error("lost");
+    return r;
+  });
+  assert.equal(state.prepare("SELECT sum(pending) n FROM jobs").get().n,2);
+  await tick(15);
+  await tick(30);
+  assert.equal(state.prepare("SELECT sum(pending) n FROM jobs").get().n,0);
+  assert.equal(one("SELECT count(*) n FROM reservations WHERE customer_id=1 AND status='pending'").n,1);
+  assert.equal(one("SELECT count(*) n FROM drafts WHERE source='form'").n,1);
+  const draft=await call("/drafts/"+one("SELECT id FROM drafts WHERE source='form'").id);
+  assert.equal(draft.original.friend_name,"架空表示");
+  assert.equal(draft.content.counseling_values.request,"架空の希望");
+  bookings[0]={...booking,status:"cancelled",updatedAt:"2026-12-02T00:00:00Z"};
+  await tick(35);
+  bookings[0]=booking;
+  await tick(40);
+  assert.equal(one("SELECT status FROM reservations").status,"cancelled");
+  assert.equal(calls.filter(c=>c.pathname.endsWith("/agent/drafts")).length,3);
+  assert.equal(calls.filter(c=>c.pathname.endsWith("/responses")).length,3);
+  assert.doesNotMatch(JSON.stringify(calls),/FAKE-BODY|FAKE-REPLY/);
+  for (const database of [db,state]) for (const {name} of database.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()) {
+    const data=JSON.stringify(database.prepare('SELECT * FROM "'+name+'"').all());
+    assert.doesNotMatch(data,/FAKE-BODY|FAKE-REPLY/);
+    if (database===state) assert.doesNotMatch(data,/架空/);
+  }
+});
+
+test("未紐付け予約は下書き、LINEオフ・資格失効で外部取得も止める",async t=>{
+  const {flag,call,bookings,tick,calls,one,id,env}=await bridgeFixture(t);
+  bookings.push(booking);
+  await call("/agent/customers/search","POST",{q:"架空"},403,env.PIXEL_TOKEN);
+  await flag("line",false);
+  await tick();
+  assert.ok(calls.every(c=>c.pathname.endsWith("/bridge/status")));
+  const n=calls.length;
+  await tick(5);
+  assert.equal(calls.length,n);
+  await flag("line",true);
+  await tick(60);
+  assert.equal(one("SELECT count(*) n FROM drafts WHERE subtype='reservation' AND status='pending'").n,1);
+  await call("/agent-tokens/"+id,"DELETE",undefined,200,"owner");
+  calls.length=0;
+  await tick(75);
+  assert.ok(calls.length && calls.every(c=>c.pathname.endsWith("/bridge/status")));
+});
+
+async function thanks(f) {
+  await f.call("/customer_links","POST",{source_system:"l-harness",customer_id:1,external_id},201);
+  const {id:visit_id}=await f.call("/customers/1/visits","POST",{visited_at:"2026-12-01T09:00Z"},201);
+  return (await f.call("/followups","POST",{visit_id,kind:"thanks"},201)).id;
+}
+test("承認前は送らず、承認後の並行巡回・報告障害・同じclaim応答でも送信は一度",async t=>{
+  const f=await bridgeFixture(t);
+  const {call,tick,one,state,sent,send}=f;
+  const id=await thanks(f);
+  await tick();
+  assert.equal(sent.length,0);
+  await call("/followups","POST",{action:"approve",id});
+  let claimed;
+  async function lost(url,init) {
+    if (url.endsWith("/report")) throw new Error("offline");
+    const r=await send(url,init);
+    if (url.endsWith("/claim")) claimed=await r.clone().json();
+    return r;
+  }
+  await Promise.all([tick(5,lost),tick(5,lost)]);
+  assert.deepEqual(sent,[{friendId,lineAccountId:account,message:one("SELECT message FROM followups").message}]);
+  assert.equal(one("SELECT sent_at FROM followups").sent_at,null);
+  await tick(20,(url,init)=>url.endsWith("/claim")?Response.json(claimed):send(url,init));
+  assert.ok(one("SELECT sent_at FROM followups").sent_at);
+  assert.ok(state.prepare("SELECT reported_at FROM deliveries").get().reported_at);
+  assert.equal(sent.length,1);
+});
+test("期限切れは取得せず、取得直後の停止は送信前の再確認で拒否",async t=>{
+  const f=await bridgeFixture(t);
+  const id=await thanks(f);
+  await f.call("/followups","POST",{action:"approve",id});
+  f.db.exec("UPDATE followups SET scheduled_at='2020-01-01T00:00:00Z'");
+  await f.tick();
+  assert.equal(f.one("SELECT claimed_at FROM followups").claimed_at,null);
+  f.db.prepare("UPDATE followups SET scheduled_at=?").run(new Date().toISOString());
+  await f.tick(5,async(url,init)=>{
+    if (url.endsWith("/check")) await f.flag("line",false);
+    return f.send(url,init);
+  });
+  assert.ok(f.one("SELECT claimed_at FROM followups").claimed_at);
+  assert.equal(f.sent.length,0);
+});
+test("取消対象が見つからない場合は間隔を空け、次の予約を取り込む",async t=>{
+  const f=await bridgeFixture(t);
+  for (let i=0;i<10;i++) f.bookings.push({...booking,id:"past"+i,status:"cancelled"});
+  f.bookings.push(booking);
+  await f.tick();
+  await f.tick(5);
+  assert.equal(f.one("SELECT count(*) n FROM drafts WHERE subtype='reservation'").n,1);
+  assert.equal(f.state.prepare("SELECT pending FROM jobs WHERE job='reservations'").get().pending,10);
+});
+
+test("送信応答が消失した指示は再実行も成功報告もしない",async t=>{
+  const f=await bridgeFixture(t);
+  const id=await thanks(f);
+  await f.call("/followups","POST",{action:"approve",id});
+  await f.tick(0,async(url,init)=>{
+    const result=await f.send(url,init);
+    if (url.endsWith("/messages/send")) throw new Error("lost");
+    return result;
+  });
+  await f.tick(15);
+  assert.equal(f.sent.length,1);
+  assert.equal(f.one("SELECT sent_at FROM followups").sent_at,null);
+  assert.equal(f.state.prepare("SELECT pending FROM jobs WHERE job='thanks'").get().pending,1);
 });

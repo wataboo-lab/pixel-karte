@@ -2,6 +2,8 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 
 export interface Env {
   DB: D1Database;
+  LINE_BRIDGE_ORIGIN?: string;
+  LINE_SEARCH_TOKEN?: string;
   LINE_WEBHOOK_MASTER?: string;
   IMAGES?: R2Bucket;
   ASSETS: Fetcher;

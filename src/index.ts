@@ -1,3 +1,4 @@
+import { configured, lineSearch } from "./routes/line-search.ts";
 import { followups } from "./routes/followups.ts";
 import { lineSettings } from "./routes/line.ts";
 import { webhook, expireEvents } from "./routes/webhook.ts";
@@ -23,7 +24,8 @@ import { settings, shopName, statusApi } from "./routes/settings.ts";
 import { staff } from "./routes/staff.ts";
 import { loginPage, resetPage } from "./login-page.ts";
 
-async function api(req: Request, db: D1Database, user: Staff, auth: Principal, bucket?: R2Bucket, master?:string) {
+async function api(req: Request, db: D1Database, user: Staff, auth: Principal, env:Env) {
+  const {IMAGES:bucket,LINE_WEBHOOK_MASTER:master}=env;
   const url = new URL(req.url);
   const path = url.pathname.slice("/api/v1".length);
   const method = req.method;
@@ -33,10 +35,11 @@ async function api(req: Request, db: D1Database, user: Staff, auth: Principal, b
   const ctx = {req,db,user,auth,bucket,url,path,method,sql};
   if (path==="/feature-flags") return features(ctx);
   await featureGuard(ctx);
+  if (path==="/line/search" || path==="/line/propose") return lineSearch(ctx,env);
   if (path==="/followups") return followups(ctx);
   if (path==="/line" || path==="/line/key") return lineSettings(ctx,master);
   const link=/^\/customer_links(?:\/([1-9]\d*))?$/.exec(path);
-  if (link) return links(ctx,link[1]?positive(Number(link[1])):null);
+  if (link) return links(ctx,link[1]?positive(Number(link[1])):null,configured(env));
   const booking=/^\/reservations(?:\/([1-9]\d*))?$/.exec(path);
   if (booking) return reservations(ctx,booking[1]?positive(Number(booking[1])):null);
   const work=/^\/(drafts|tasks)(?:\/([1-9]\d*))?$/.exec(path);
@@ -170,7 +173,7 @@ function auditArea(path:string) {
 async function authorized(req: Request,env: Env,user: Staff,auth: Principal) {
   const path = new URL(req.url).pathname;
   if (path.startsWith("/api/v1/")) {
-    try { return await api(req,env.DB,user,auth,env.IMAGES,env.LINE_WEBHOOK_MASTER); }
+    try { return await api(req,env.DB,user,auth,env); }
     catch (e) {
       const status = e instanceof Response ? e.status : 500;
       if (status !== 409) {
@@ -206,7 +209,7 @@ export default {
     catch (e) { res = e instanceof Response ? e : json({error:"処理に失敗しました。再読み込みして確認してください。"},{status:500}); }
     const out = new Response(res.body,res);
     out.headers.set("Cache-Control","private, no-store");
-    out.headers.set("Content-Security-Policy","default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    out.headers.set("Content-Security-Policy",`default-src 'self'; img-src 'self'${configured(env)?" https://profile.line-scdn.net https://obs.line-scdn.net":""}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
     out.headers.set("X-Content-Type-Options","nosniff");
     out.headers.set("Referrer-Policy","no-referrer");
     return out;

@@ -24,7 +24,9 @@ export async function manageTokens({req,db,user,auth,sql,method}:Context, part?:
     const data=await body(req);
     const name=field(data,"name",80,true);
     if (data.scope!==undefined || /[\r\n]|pk_agent_/i.test(name)) fail(400,"用途を確認してください。");
-    const granted=data.followup===true?scope+" followups:deliver":scope;
+    const base=data.bridge===true?"line:bridge":scope;
+    if (data.bridge===true) await requireFeature(sql,"line");
+    const granted=data.followup===true?base+" followups:deliver":base;
     if (data.followup===true) {
       await requireFeature(sql,"line");
       await requireFeature(sql,"followup");
@@ -83,13 +85,22 @@ export async function agentEntry(req:Request,db:D1Database) {
     const path=new URL(req.url).pathname.slice("/api/v1/agent".length);
     const status=/^\/(drafts|reservations)\/([1-9]\d*)$/.exec(path);
     const lookup=path==="/customers/lookup";
-    const send=req.method==="POST" && ["/followups/claim","/followups/report"].includes(path);
+    const scopes=String(used.results[0].scope).split(" ");
+    const bridge=scopes.includes("line:bridge");
+    const send=req.method==="POST" && ["/followups/claim","/followups/report","/followups/check"].includes(path);
     const op=send?"followups:deliver":req.method==="POST" && (lookup || path==="/customers/search")?"customers:search":
       req.method==="POST" && ["/drafts","/forms"].includes(path)?"drafts:create":req.method==="GET" && status?"drafts:status":"";
-    if (!op || !String(used.results[0].scope).split(" ").includes(op)) fail(403,"許可されていない操作です。");
+    const probe=bridge && req.method==="POST" && path==="/bridge/status";
+    if (!probe && !(bridge && op==="drafts:create") && (!op || !scopes.includes(op))) fail(403,"許可されていない操作です。");
     await requireFeature(sql,"agent");
     await requireFeature(sql,"drafts");
-    if (send) return await delivery(db,sql,id,path,await body(req));
+    if (bridge) {
+      await requireFeature(sql,"line");
+      await requireFeature(sql,"customer_links");
+      if (probe) return json({enabled:true,followup:scopes.includes("followups:deliver") &&
+        !!await sql("SELECT 1 FROM feature_flags WHERE key='followup' AND enabled=1").first()});
+    }
+    if (send) return await delivery(db,sql,id,path,await body(req),bridge);
     if (status) {
       await cleanup({sql,db});
       const draft=positive(Number(status[2]));
@@ -144,13 +155,21 @@ export async function agentEntry(req:Request,db:D1Database) {
       if (!log.results.length) fail(429,"本日の顧客検索は200回までです。");
       return json({items:rows.results});
     }
-    if (input.schema_version!==1 || Object.keys(input).some(k=>!["schema_version","kind","customer_id","content","idempotency_key"].includes(k)))
+    if (input.schema_version!==1 || Object.keys(input).some(k=>!["schema_version","kind","customer_id","content","idempotency_key",...(bridge?["source_status","source_updated_at"]:[])].includes(k)))
       fail(400,"schema_version は1、指定項目のみ送信してください。");
     if (/pk_agent_\d+\.[a-f0-9]{64}/i.test(JSON.stringify(input))) fail(400,"資格情報は保存できません。");
     const c=customerId(input.customer_id);
     await draftFeature(sql,input.kind);
     if (input.kind==="link" && !c) fail(400,"対象顧客を選んでください。");
     const lineBooking=input.kind==="reservation" && String((input.content as Body)?.source_system).trim().toLowerCase()==="l-harness";
+    if (bridge) {
+      if (!lineBooking || input.customer_id!=null) fail(403,"LINE予約のみ投入できます。");
+      const content=input.content as Body;
+      const cancel=content.action==="cancel";
+      if (!(cancel?input.source_status==="cancelled":["pending","confirmed"].includes(String(input.source_status))) ||
+          !Number.isFinite(Date.parse(field(input,"source_updated_at",40,true))) ||
+          (!cancel && content.customer_system!=="l-harness")) fail(400,"予約の更新内容を確認してください。");
+    }
     if (lineBooking) await requireFeature(sql,"line");
     const receipt=await submission(sql,"agent",id,input,"submit");
     const {key,hash,replay}=receipt;
