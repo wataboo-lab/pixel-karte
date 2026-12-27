@@ -26,7 +26,7 @@ AIエージェントに導入作業や日々の下書き作成を頼めます。
 
 カルテ単体はCloudflareのWorkers（アプリを動かすサービス）とD1（データベース）の無料枠内で運用できます。処理量や保存容量には各サービスの制限があります。
 
-写真用のR2（画像の保存先）やLINE連携を追加する場合などは、構成や利用量によってWorkers有料プラン（月額5米ドル程度から）、R2の利用料、LINEのメッセージ通数に応じた料金などが別途かかる場合があります。導入前に各社の料金を確認してください。
+写真用のR2（画像の保存先）は月10GBまで無料で、Pixelカルテは画像容量が9GBに達すると新規保存を止めるため、通常は無料枠内で使えます。LINE連携を追加する場合などは、構成や利用量によってWorkers有料プラン（月額5米ドル程度から）やLINEのメッセージ通数に応じた料金が別途かかる場合があります。導入前に各社の料金を確認してください。
 
 [Workersの料金](https://developers.cloudflare.com/workers/platform/pricing/) ・ [D1の料金](https://developers.cloudflare.com/d1/platform/pricing/) ・ [R2の料金](https://developers.cloudflare.com/r2/pricing/) ・ [LINE公式アカウントの料金](https://www.lycbiz.com/jp/service/line-official-account/plan/)
 
